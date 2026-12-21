@@ -1,5 +1,12 @@
 import React, { useEffect, useState } from "react";
 import {
+  Link,
+  matchPath,
+  Navigate,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
+import {
   BadgeCheck,
   CalendarDays,
   Camera,
@@ -47,12 +54,43 @@ import ManagerPanelPage from "./pages/ManagerPanelPage";
 const TOKEN_KEY = "gbt_employee_token";
 const PROFILE_HINT_KEY = "gbt_employee_profile_hint";
 
+const TAB_TO_PATH = {
+  dashboard: "/dashboard",
+  id_card: "/id-card",
+  attendance: "/attendance",
+  work_logs: "/work-logs",
+  leaves: "/leaves",
+  payouts: "/payouts",
+  profile: "/profile",
+  manager_team: "/manager/team",
+  hr_admin_accounts: "/hr/admin-accounts",
+  hr_onboarding: "/hr/onboarding",
+  hr_staff: "/hr/staff",
+  hr_leaves: "/hr/leaves",
+  hr_attendance: "/hr/attendance",
+  hr_att_requests: "/hr/attendance-requests",
+  hr_payouts: "/hr/payouts",
+};
+
+const PATH_TO_TAB = Object.fromEntries(
+  Object.entries(TAB_TO_PATH).map(([tab, path]) => [path, tab])
+);
+
+const AUTH_GATE_PATHS = new Set([
+  "/",
+  "/login",
+  "/first-login-password",
+  "/onboarding",
+]);
+
 export default function App() {
-  const pathname = typeof window !== "undefined" ? window.location.pathname : "/";
-  if (pathname.startsWith("/verify/")) {
-    const code = decodeURIComponent(pathname.replace(/^\/verify\//, "").split("/")[0] || "");
-    return <PublicVerifyIdPage code={code} />;
-  }
+  const location = useLocation();
+  const navigate = useNavigate();
+  const normalizedPath =
+    location.pathname.length > 1
+      ? location.pathname.replace(/\/+$/, "")
+      : location.pathname;
+  const verifyMatch = matchPath("/verify/:code", normalizedPath);
 
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) || "");
   const [profileHint, setProfileHint] = useState(() => {
@@ -70,7 +108,6 @@ export default function App() {
   );
   const [workspace, setWorkspace] = useState(null);
   const [loading, setLoading] = useState(Boolean(token));
-  const [activeTab, setActiveTab] = useState("dashboard");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Attendance controls & calendar
@@ -163,8 +200,8 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (token) loadWorkspace(token);
-  }, [token]);
+    if (token && !verifyMatch) loadWorkspace(token);
+  }, [token, Boolean(verifyMatch)]);
 
   useEffect(() => {
     const onUnauth = () => {
@@ -173,13 +210,17 @@ export default function App() {
       setProfileHint(null);
       setMustChangePassword(false);
       setOnboardingRequired(false);
-      setActiveTab("dashboard");
       localStorage.removeItem(TOKEN_KEY);
       localStorage.removeItem(PROFILE_HINT_KEY);
+      navigate("/login", { replace: true });
     };
     window.addEventListener("gbt:employee-unauthorized", onUnauth);
     return () => window.removeEventListener("gbt:employee-unauthorized", onUnauth);
-  }, []);
+  }, [navigate]);
+
+  const navigateToTab = (tabId) => {
+    navigate(TAB_TO_PATH[tabId] || "/dashboard");
+  };
 
   const handleLogout = () => {
     localStorage.removeItem(TOKEN_KEY);
@@ -189,10 +230,27 @@ export default function App() {
     setProfileHint(null);
     setMustChangePassword(false);
     setOnboardingRequired(false);
-    setActiveTab("dashboard");
+    navigate("/login", { replace: true });
   };
 
+  if (verifyMatch) {
+    const code = decodeURIComponent(verifyMatch.params.code || "");
+    return <PublicVerifyIdPage code={code} />;
+  }
+
   if (!token) {
+    if (normalizedPath !== "/login") {
+      const fromPath = !AUTH_GATE_PATHS.has(normalizedPath)
+        ? `${normalizedPath}${location.search}`
+        : undefined;
+      return (
+        <Navigate
+          to="/login"
+          replace
+          state={fromPath ? { from: fromPath } : undefined}
+        />
+      );
+    }
     return (
       <LoginPage
         onSuccess={(res) => {
@@ -201,20 +259,41 @@ export default function App() {
             localStorage.setItem(PROFILE_HINT_KEY, JSON.stringify(res.profile));
             setProfileHint(res.profile);
           }
-          setMustChangePassword(
-            Boolean(res.must_change_password || res.profile?.must_change_password)
+          const nextMustChange = Boolean(
+            res.must_change_password || res.profile?.must_change_password
           );
-          setOnboardingRequired(
-            Boolean(res.onboarding_required || res.profile?.onboarding_required)
+          const nextOnboarding = Boolean(
+            res.onboarding_required || res.profile?.onboarding_required
           );
-          setActiveTab("dashboard");
+          setMustChangePassword(nextMustChange);
+          setOnboardingRequired(nextOnboarding);
+          const rawFrom = location.state?.from;
+          const baseFrom =
+            typeof rawFrom === "string"
+              ? rawFrom.split("?")[0].replace(/\/+$/, "") || "/"
+              : "";
+          const safeFrom =
+            typeof rawFrom === "string" &&
+            rawFrom.startsWith("/") &&
+            !AUTH_GATE_PATHS.has(baseFrom)
+              ? rawFrom
+              : "/dashboard";
+          const target = nextMustChange
+            ? "/first-login-password"
+            : nextOnboarding
+            ? "/onboarding"
+            : safeFrom;
           setToken(res.token);
+          navigate(target, { replace: true });
         }}
       />
     );
   }
 
   if (mustChangePassword) {
+    if (normalizedPath !== "/first-login-password") {
+      return <Navigate to="/first-login-password" replace />;
+    }
     return (
       <FirstLoginPasswordPage
         token={token}
@@ -237,12 +316,18 @@ export default function App() {
           if (!needsOnboarding) {
             loadWorkspace(res.token || token);
           }
+          navigate(needsOnboarding ? "/onboarding" : "/dashboard", {
+            replace: true,
+          });
         }}
       />
     );
   }
 
   if (onboardingRequired) {
+    if (normalizedPath !== "/onboarding") {
+      return <Navigate to="/onboarding" replace />;
+    }
     return (
       <OnboardingProfilePage
         token={token}
@@ -255,6 +340,7 @@ export default function App() {
           }
           setOnboardingRequired(false);
           loadWorkspace(token);
+          navigate("/dashboard", { replace: true });
         }}
       />
     );
@@ -503,8 +589,14 @@ export default function App() {
         ];
 
   const allNavItems = navGroups.flatMap((g) => g.items);
-  const isAllowedTab = allNavItems.some((item) => item.id === activeTab);
-  const resolvedTab = isAllowedTab ? activeTab : "dashboard";
+  const requestedTab = PATH_TO_TAB[normalizedPath];
+  const isAllowedTab = Boolean(
+    requestedTab && allNavItems.some((item) => item.id === requestedTab)
+  );
+  if (!isAllowedTab) {
+    return <Navigate to="/dashboard" replace />;
+  }
+  const resolvedTab = requestedTab;
 
   const hrSectionMap = {
     hr_admin_accounts: "admin_accounts",
@@ -563,14 +655,12 @@ export default function App() {
                 {group.items.map((item) => {
                   const Icon = item.icon;
                   const active = resolvedTab === item.id;
+                  const targetPath = TAB_TO_PATH[item.id] || "/dashboard";
                   return (
-                    <button
+                    <Link
                       key={item.id}
-                      type="button"
-                      onClick={() => {
-                        setActiveTab(item.id);
-                        setMobileMenuOpen(false);
-                      }}
+                      to={targetPath}
+                      onClick={() => setMobileMenuOpen(false)}
                       className={`w-full px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2.5 transition ${
                         active
                           ? "bg-brand-600 text-white shadow-sm"
@@ -579,7 +669,7 @@ export default function App() {
                     >
                       <Icon className="w-4 h-4 shrink-0" />
                       <span>{item.label}</span>
-                    </button>
+                    </Link>
                   );
                 })}
               </div>
@@ -739,7 +829,7 @@ export default function App() {
                   <div className="grid sm:grid-cols-3 gap-3.5">
                     <button
                       type="button"
-                      onClick={() => setActiveTab("hr_onboarding")}
+                      onClick={() => navigateToTab("hr_onboarding")}
                       className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-brand-400 shadow-card text-left transition"
                     >
                       <div className="text-xs font-extrabold text-brand-700 flex items-center gap-1.5">
@@ -751,7 +841,7 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setActiveTab("hr_leaves")}
+                      onClick={() => navigateToTab("hr_leaves")}
                       className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-brand-400 shadow-card text-left transition"
                     >
                       <div className="text-xs font-extrabold text-amber-700 flex items-center gap-1.5">
@@ -763,7 +853,7 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setActiveTab(effectiveRole === "admin" ? "hr_admin_accounts" : "hr_payouts")}
+                      onClick={() => navigateToTab(effectiveRole === "admin" ? "hr_admin_accounts" : "hr_payouts")}
                       className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-brand-400 shadow-card text-left transition"
                     >
                       <div className="text-xs font-extrabold text-emerald-700 flex items-center gap-1.5">
@@ -820,7 +910,7 @@ export default function App() {
                       <h3 className="text-sm font-extrabold text-slate-900">Recent Work Logs</h3>
                       <button
                         type="button"
-                        onClick={() => setActiveTab("work_logs")}
+                        onClick={() => navigateToTab("work_logs")}
                         className="text-xs font-bold text-brand-600"
                       >
                         View All
@@ -858,7 +948,7 @@ export default function App() {
                       <h3 className="text-sm font-extrabold text-slate-900">Latest Salary Payouts</h3>
                       <button
                         type="button"
-                        onClick={() => setActiveTab("payouts")}
+                        onClick={() => navigateToTab("payouts")}
                         className="text-xs font-bold text-brand-600"
                       >
                         Payslips
