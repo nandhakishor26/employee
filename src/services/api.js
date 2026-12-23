@@ -1,6 +1,16 @@
-import { secureRequest } from "../utils/networkCrypto";
+import { authHeaderFor, secureRequest } from "../utils/networkCrypto";
 
 const API_BASE = import.meta.env.VITE_API_BASE || "/api/v1";
+
+function extractErrMessage(data, fallback) {
+  if (!data || typeof data !== "object") return fallback;
+  if (data.detail) return Array.isArray(data.detail) ? data.detail.join(" ") : String(data.detail);
+  for (const val of Object.values(data)) {
+    if (Array.isArray(val) && val.length > 0) return String(val[0]);
+    if (typeof val === "string" && val.trim()) return val;
+  }
+  return fallback;
+}
 
 function apiErr(message, status, code = "") {
   const e = new Error(message);
@@ -168,14 +178,28 @@ export async function updateMyProfile(token, formDataOrObj) {
     apiBase: API_BASE,
   });
   if (!ok) throw apiErr(data.detail || "Could not update profile.", status);
-  return data.profile;
+  return data;
+}
+
+export function detectClientDeviceType() {
+  if (typeof window === "undefined") return { device_type: "desktop", viewport_width: 1280 };
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
+  const isMobileUa =
+    Boolean(typeof navigator !== "undefined" && navigator.userAgentData?.mobile) ||
+    /android|iphone|ipad|ipod|mobile|webos|blackberry|iemobile|opera mini/i.test(ua);
+  const w = Number(window.innerWidth || 1280);
+  return {
+    device_type: isMobileUa || w < 768 ? "mobile" : "desktop",
+    viewport_width: w,
+  };
 }
 
 export async function punchAttendance(token, payload) {
+  const deviceMeta = detectClientDeviceType();
   const { ok, status, data } = await secureRequest(`${API_BASE}/employees/attendance/`, {
     method: "POST",
     token,
-    bodyObj: payload,
+    bodyObj: { ...payload, ...deviceMeta },
     encryptRequest: true,
     encryptResponse: true,
     apiBase: API_BASE,
@@ -208,8 +232,19 @@ export async function submitAttendanceRequest(token, payload) {
   return data.request;
 }
 
-export async function createWorkLog(token, payload) {
+export async function fetchWorkHub(token) {
   const { ok, status, data } = await secureRequest(`${API_BASE}/employees/work-logs/`, {
+    token,
+    encryptResponse: true,
+    apiBase: API_BASE,
+    dedupe: false,
+  });
+  if (!ok) throw apiErr(extractErrMessage(data, "Failed to load work hub."), status);
+  return data;
+}
+
+export async function createWorkAssignment(token, payload) {
+  const { ok, status, data } = await secureRequest(`${API_BASE}/employees/work-assignments/`, {
     method: "POST",
     token,
     bodyObj: payload,
@@ -217,21 +252,122 @@ export async function createWorkLog(token, payload) {
     encryptResponse: true,
     apiBase: API_BASE,
   });
-  if (!ok) throw apiErr(data.detail || "Failed to save work log.", status);
-  return data.work_log;
+  if (!ok) throw apiErr(extractErrMessage(data, "Failed to assign work."), status);
+  return data;
 }
 
-export async function updateWorkLog(token, logId, payload) {
-  const { ok, status, data } = await secureRequest(`${API_BASE}/employees/work-logs/${logId}/`, {
-    method: "PATCH",
+export async function updateWorkAssignmentStatus(token, assignmentId, payload) {
+  const { ok, status, data } = await secureRequest(
+    `${API_BASE}/employees/work-assignments/${assignmentId}/status/`,
+    {
+      method: "POST",
+      token,
+      bodyObj: payload,
+      encryptRequest: true,
+      encryptResponse: true,
+      apiBase: API_BASE,
+    }
+  );
+  if (!ok) throw apiErr(extractErrMessage(data, "Failed to update work status."), status);
+  return data.assignment;
+}
+
+export async function createWorkLog(token, formDataOrObj) {
+  const isFd = formDataOrObj instanceof FormData;
+  const { ok, status, data } = await secureRequest(`${API_BASE}/employees/work-logs/`, {
+    method: "POST",
     token,
-    bodyObj: payload,
-    encryptRequest: true,
+    ...(isFd ? { rawBody: formDataOrObj } : { bodyObj: formDataOrObj, encryptRequest: true }),
     encryptResponse: true,
     apiBase: API_BASE,
   });
-  if (!ok) throw apiErr(data.detail || "Failed to update work log.", status);
-  return data.work_log;
+  if (!ok) throw apiErr(extractErrMessage(data, "Failed to submit work report."), status);
+  return data;
+}
+
+export async function updateWorkLog(token, logId, formDataOrObj) {
+  const isFd = formDataOrObj instanceof FormData;
+  const { ok, status, data } = await secureRequest(`${API_BASE}/employees/work-logs/${logId}/`, {
+    method: "PATCH",
+    token,
+    ...(isFd ? { rawBody: formDataOrObj } : { bodyObj: formDataOrObj, encryptRequest: true }),
+    encryptResponse: true,
+    apiBase: API_BASE,
+  });
+  if (!ok) throw apiErr(extractErrMessage(data, "Failed to update work report."), status);
+  return data;
+}
+
+export async function uploadWorkLogAttachments(token, logId, files) {
+  const fd = new FormData();
+  for (const f of files) {
+    fd.append("attachments", f);
+  }
+  const { ok, status, data } = await secureRequest(
+    `${API_BASE}/employees/work-logs/${logId}/attachments/`,
+    {
+      method: "POST",
+      token,
+      rawBody: fd,
+      encryptResponse: true,
+      apiBase: API_BASE,
+    }
+  );
+  if (!ok) throw apiErr(extractErrMessage(data, "Failed to upload attachments."), status);
+  return data;
+}
+
+export async function verifyWorkLog(token, logId, payload) {
+  const { ok, status, data } = await secureRequest(
+    `${API_BASE}/employees/work-logs/${logId}/verify/`,
+    {
+      method: "POST",
+      token,
+      bodyObj: payload,
+      encryptRequest: true,
+      encryptResponse: true,
+      apiBase: API_BASE,
+    }
+  );
+  if (!ok) throw apiErr(extractErrMessage(data, "Failed to verify work report."), status);
+  return data;
+}
+
+export async function verifyWorkAttachment(token, attachmentId, payload) {
+  const { ok, status, data } = await secureRequest(
+    `${API_BASE}/employees/work-logs/attachments/${attachmentId}/verify/`,
+    {
+      method: "POST",
+      token,
+      bodyObj: payload,
+      encryptRequest: true,
+      encryptResponse: true,
+      apiBase: API_BASE,
+    }
+  );
+  if (!ok) throw apiErr(extractErrMessage(data, "Failed to verify document."), status);
+  return data;
+}
+
+export async function fetchWorkAttachmentBlob(token, attachmentId, inline = true) {
+  const res = await fetch(
+    `${API_BASE}/employees/work-logs/attachments/${attachmentId}/download/?inline=${inline ? 1 : 0}`,
+    {
+      headers: {
+        ...authHeaderFor(token),
+      },
+    }
+  );
+  if (!res.ok) {
+    const errData = await res.json().catch(() => ({}));
+    throw apiErr(extractErrMessage(errData, "Could not load document."), res.status);
+  }
+  const blob = await res.blob();
+  return {
+    blob,
+    url: URL.createObjectURL(blob),
+    contentType: res.headers.get("Content-Type") || blob.type || "application/octet-stream",
+  };
 }
 
 export async function applyLeave(token, payload) {
@@ -285,7 +421,17 @@ export async function hrFetchStaffData(token, q = "") {
     apiBase: API_BASE,
   });
   if (!ok) throw apiErr(data.detail || "HR access required.", status);
-  return { staff: data.staff || [], managers: data.managers || [] };
+  return {
+    staff: data.staff || [],
+    managers: data.managers || [],
+    reporting_options: data.reporting_options || {
+      tls: [],
+      deputy_managers: [],
+      managers: [],
+      hods: [],
+      hrs: [],
+    },
+  };
 }
 
 export async function hrFetchStaff(token, q = "") {
@@ -359,6 +505,22 @@ export async function hrUpdateStaff(token, pk, payload) {
   });
   if (!ok) throw apiErr(data.detail || "Could not update employee.", status);
   return data.employee;
+}
+
+export async function executivePromoteStaff(token, pk, payload) {
+  const { ok, status, data } = await secureRequest(
+    `${API_BASE}/employees/executive/promote/${pk}/`,
+    {
+      method: "POST",
+      token,
+      bodyObj: payload,
+      encryptRequest: true,
+      encryptResponse: true,
+      apiBase: API_BASE,
+    }
+  );
+  if (!ok) throw apiErr(data.detail || "Could not apply promotion or rank change.", status);
+  return data;
 }
 
 export async function hrFetchLeaves(token, statusFilter = "all") {
@@ -510,4 +672,181 @@ export async function hrReleasePayout(token, payload) {
   });
   if (!ok) throw apiErr(data.detail || "Failed to release payout.", status);
   return data.payout;
+}
+
+export async function hrApproveOvertime(token, recordId, payload) {
+  const { ok, status, data } = await secureRequest(
+    `${API_BASE}/employees/hr/attendance/${recordId}/overtime/`,
+    {
+      method: "POST",
+      token,
+      bodyObj: payload,
+      encryptRequest: true,
+      encryptResponse: true,
+      apiBase: API_BASE,
+    }
+  );
+  if (!ok) throw apiErr(data.detail || "Failed to update overtime approval.", status);
+  return data.record;
+}
+
+// ==============================================================================
+// TICKETS & NOTIFICATIONS APIs
+// ==============================================================================
+
+export async function fetchMyTickets(token) {
+  const { ok, status, data } = await secureRequest(`${API_BASE}/employees/tickets/`, {
+    token,
+    encryptResponse: true,
+    apiBase: API_BASE,
+  });
+  if (!ok) throw apiErr(data.detail || "Failed to load tickets.", status);
+  return data.tickets || [];
+}
+
+export async function createTicket(token, payload) {
+  const { ok, status, data } = await secureRequest(`${API_BASE}/employees/tickets/`, {
+    method: "POST",
+    token,
+    bodyObj: payload,
+    encryptRequest: true,
+    encryptResponse: true,
+    apiBase: API_BASE,
+  });
+  if (!ok) throw apiErr(data.detail || "Could not submit ticket.", status);
+  return data.ticket;
+}
+
+export async function replyTicket(token, ticketId, message) {
+  const { ok, status, data } = await secureRequest(`${API_BASE}/employees/tickets/${ticketId}/`, {
+    method: "POST",
+    token,
+    bodyObj: { message },
+    encryptRequest: true,
+    encryptResponse: true,
+    apiBase: API_BASE,
+  });
+  if (!ok) throw apiErr(data.detail || "Could not post reply.", status);
+  return data.ticket;
+}
+
+export async function hrFetchTickets(token, statusFilter = "all") {
+  const qs = statusFilter && statusFilter !== "all" ? `?status=${encodeURIComponent(statusFilter)}` : "";
+  const { ok, status, data } = await secureRequest(`${API_BASE}/employees/hr/tickets/${qs}`, {
+    token,
+    encryptResponse: true,
+    apiBase: API_BASE,
+  });
+  if (!ok) throw apiErr(data.detail || "Failed to load HR ticket queue.", status);
+  return data.tickets || [];
+}
+
+export async function transferTicket(token, ticketId, payload) {
+  const { ok, status, data } = await secureRequest(
+    `${API_BASE}/employees/tickets/${ticketId}/transfer/`,
+    {
+      method: "POST",
+      token,
+      bodyObj: payload,
+      encryptRequest: true,
+      encryptResponse: true,
+      apiBase: API_BASE,
+    }
+  );
+  if (!ok) throw apiErr(data.detail || "Could not transfer ticket.", status);
+  return data.ticket;
+}
+
+export async function decideTicket(token, ticketId, payload) {
+  const { ok, status, data } = await secureRequest(
+    `${API_BASE}/employees/tickets/${ticketId}/decide/`,
+    {
+      method: "POST",
+      token,
+      bodyObj: payload,
+      encryptRequest: true,
+      encryptResponse: true,
+      apiBase: API_BASE,
+    }
+  );
+  if (!ok) throw apiErr(data.detail || "Could not update ticket decision.", status);
+  return data.ticket;
+}
+
+export async function fetchNotifications(token) {
+  const { ok, status, data } = await secureRequest(`${API_BASE}/employees/notifications/`, {
+    token,
+    encryptResponse: true,
+    apiBase: API_BASE,
+  });
+  if (!ok) throw apiErr(data.detail || "Failed to load notifications.", status);
+  return data;
+}
+
+export async function markNotificationsRead(token, notificationId = null) {
+  const { ok, status, data } = await secureRequest(`${API_BASE}/employees/notifications/`, {
+    method: "POST",
+    token,
+    bodyObj: notificationId ? { notification_id: notificationId } : {},
+    encryptRequest: true,
+    encryptResponse: true,
+    apiBase: API_BASE,
+  });
+  if (!ok) throw apiErr(data.detail || "Failed to mark read.", status);
+  return data;
+}
+
+export async function fetchOfficialMails(token) {
+  const { ok, status, data } = await secureRequest(`${API_BASE}/employees/mails/`, {
+    token,
+    encryptResponse: true,
+    apiBase: API_BASE,
+  });
+  if (!ok) throw apiErr(data.detail || "Failed to load official mails.", status);
+  return data.mails || [];
+}
+
+export async function replyOfficialMail(token, mailId, body) {
+  const { ok, status, data } = await secureRequest(
+    `${API_BASE}/employees/mails/${mailId}/reply/`,
+    {
+      method: "POST",
+      token,
+      bodyObj: { body },
+      encryptRequest: true,
+      encryptResponse: true,
+      apiBase: API_BASE,
+    }
+  );
+  if (!ok) throw apiErr(data.detail || "Failed to send mail reply.", status);
+  return data.mail;
+}
+
+export async function hrFetchProfileRequests(token) {
+  const { ok, status, data } = await secureRequest(
+    `${API_BASE}/employees/hr/profile-requests/`,
+    {
+      token,
+      encryptResponse: true,
+      apiBase: API_BASE,
+    }
+  );
+  if (!ok) throw apiErr(data.detail || "Failed to load profile update requests.", status);
+  return data.profile_requests || [];
+}
+
+export async function hrDecideProfileRequest(token, requestId, statusChoice, reviewNote = "") {
+  const { ok, status, data } = await secureRequest(
+    `${API_BASE}/employees/hr/profile-requests/${requestId}/`,
+    {
+      method: "PATCH",
+      token,
+      bodyObj: { status: statusChoice, review_note: reviewNote },
+      encryptRequest: true,
+      encryptResponse: true,
+      apiBase: API_BASE,
+    }
+  );
+  if (!ok) throw apiErr(data.detail || "Could not update profile request.", status);
+  return data.profile_request;
 }

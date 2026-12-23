@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from "react";
 import {
+  ArrowRightLeft,
   CalendarPlus,
   Check,
   Copy,
   Edit3,
   IndianRupee,
+  LifeBuoy,
   Loader2,
   Mail,
   RefreshCw,
@@ -15,16 +17,22 @@ import {
   X,
 } from "lucide-react";
 import {
+  decideTicket,
+  executivePromoteStaff,
+  hrApproveOvertime,
   hrCreateStaff,
   hrDecideAttendanceRequest,
   hrDecideLeave,
+  hrDecideProfileRequest,
   hrDispatchOnboarding,
   hrFetchAttendance,
   hrFetchAttendanceRequests,
   hrFetchHolidays,
   hrFetchLeaves,
   hrFetchPayouts,
+  hrFetchProfileRequests,
   hrFetchStaffData,
+  hrFetchTickets,
   hrMarkAttendance,
   hrPreviewPayout,
   hrReleasePayout,
@@ -33,7 +41,12 @@ import {
   hrSaveHoliday,
   hrSendLeaveToManager,
   hrUpdateStaff,
+  replyTicket,
+  transferTicket,
 } from "../services/api";
+
+const EXECUTIVE_POSITIONS = new Set(["ceo", "founder", "cfo", "coo", "cto", "director", "admin"]);
+const HR_POSITIONS = new Set(["hr_executive", "hr_manager", "hr_supervisor"]);
 
 const POSITIONS = [
   { value: "fresher", label: "Fresher" },
@@ -41,21 +54,46 @@ const POSITIONS = [
   { value: "employee", label: "Employee / Associate" },
   { value: "sr_employee", label: "Senior Employee" },
   { value: "mentor", label: "Mentor" },
-  { value: "tl", label: "Team Lead (TL)" },
+  { value: "tl", label: "Team Leader (TL)" },
   { value: "project_lead", label: "Project Lead" },
+  { value: "deputy_manager", label: "Deputy Manager" },
   { value: "manager", label: "Manager" },
-  { value: "hr_manager", label: "HR Manager" },
-  { value: "admin", label: "Admin" },
+  { value: "department_head", label: "Department Head" },
+  { value: "hr_executive", label: "HR Executive (Assigned Staff HR)" },
+  { value: "hr_manager", label: "HR Manager (HR Team Lead)" },
+  { value: "hr_supervisor", label: "HR Supervisor (Head HR)" },
+  { value: "cfo", label: "Chief Financial Officer (CFO)" },
+  { value: "coo", label: "Chief Operating Officer (COO)" },
+  { value: "cto", label: "Chief Technology Officer (CTO)" },
+  { value: "ceo", label: "Chief Executive Officer (CEO)" },
+  { value: "founder", label: "Founder / Co-Founder" },
+  { value: "director", label: "Managing Director" },
+  { value: "admin", label: "Super Admin" },
 ];
 
 export default function HRPanelPage({ token, currentProfile, activeSection = "onboarding" }) {
   const [staff, setStaff] = useState([]);
   const [managers, setManagers] = useState([]);
+  const [reportingOptions, setReportingOptions] = useState({
+    tls: [],
+    deputy_managers: [],
+    managers: [],
+    hods: [],
+    hrs: [],
+  });
   const [leaves, setLeaves] = useState([]);
   const [records, setRecords] = useState([]);
   const [attRequests, setAttRequests] = useState([]);
+  const [profileRequests, setProfileRequests] = useState([]);
   const [holidays, setHolidays] = useState([]);
   const [payouts, setPayouts] = useState([]);
+  const [tickets, setTickets] = useState([]);
+  const [selectedTicket, setSelectedTicket] = useState(null);
+  const [ticketReply, setTicketReply] = useState("");
+  const [transferModal, setTransferModal] = useState(null);
+  const [transferTargetRole, setTransferTargetRole] = useState("tl");
+  const [transferHandlerId, setTransferHandlerId] = useState("");
+  const [transferNote, setTransferNote] = useState("");
   const [loading, setLoading] = useState(true);
   const [searchQ, setSearchQ] = useState("");
   const [attDate, setAttDate] = useState(new Date().toISOString().slice(0, 10));
@@ -70,10 +108,14 @@ export default function HRPanelPage({ token, currentProfile, activeSection = "on
     designation: "Frontend Developer",
     employment_type: "full_time",
     date_of_joining: new Date().toISOString().slice(0, 10),
-    shift: "day",
+    shift: "regular",
     work_mode: "onsite",
     monthly_salary: "30000",
+    assigned_tl_id: "",
+    assigned_deputy_manager_id: "",
     manager_id: "",
+    assigned_hod_id: "",
+    assigned_hr_id: "",
     pf_applicable: false,
     pf_number: "",
     esic_applicable: false,
@@ -102,6 +144,32 @@ export default function HRPanelPage({ token, currentProfile, activeSection = "on
   // Leave Send-To-Manager Modal
   const [routeLeaveModal, setRouteLeaveModal] = useState(null);
   const [routeManagerId, setRouteManagerId] = useState("");
+
+  // Executive Promotion / Rank Change Modal
+  const [promoModalEmp, setPromoModalEmp] = useState(null);
+  const [promoForm, setPromoForm] = useState({
+    position: "employee",
+    department: "",
+    designation: "",
+    monthly_salary: "",
+    manager_id: "",
+  });
+  const [savingPromo, setSavingPromo] = useState(false);
+
+  // HR Shift, Work Mode & Reporting Chain Control Modal
+  const [shiftModalEmp, setShiftModalEmp] = useState(null);
+  const [shiftModalForm, setShiftModalForm] = useState({
+    work_mode: "onsite",
+    shift: "regular",
+    next_shift: "",
+    next_shift_effective_date: "",
+    assigned_tl_id: "",
+    assigned_deputy_manager_id: "",
+    manager_id: "",
+    assigned_hod_id: "",
+    assigned_hr_id: "",
+  });
+  const [savingShiftModal, setSavingShiftModal] = useState(false);
 
   // Payout Release Modal (1st-of-month schedule, auto-attendance + PF/ESIC preview + UTR)
   const [payoutModal, setPayoutModal] = useState(false);
@@ -137,21 +205,35 @@ export default function HRPanelPage({ token, currentProfile, activeSection = "on
   const loadData = async () => {
     setLoading(true);
     try {
-      const [staffRes, l, a, ar, h, p] = await Promise.all([
+      const [staffRes, l, a, ar, h, p, tcks, pr] = await Promise.all([
         hrFetchStaffData(token, searchQ),
         hrFetchLeaves(token),
         hrFetchAttendance(token, attDate),
         hrFetchAttendanceRequests(token),
         hrFetchHolidays(token),
         hrFetchPayouts(token),
+        hrFetchTickets(token).catch(() => []),
+        hrFetchProfileRequests(token).catch(() => []),
       ]);
       setStaff(staffRes.staff);
       setManagers(staffRes.managers);
+      setReportingOptions(
+        staffRes.reporting_options || {
+          tls: [],
+          deputy_managers: [],
+          managers: staffRes.managers || [],
+          hods: [],
+          hrs: [],
+        }
+      );
       setLeaves(l);
       setRecords(a);
       setAttRequests(ar);
+      setProfileRequests(pr);
       setHolidays(h);
       setPayouts(p);
+      setTickets(tcks);
+      if (tcks.length > 0 && !selectedTicket) setSelectedTicket(tcks[0]);
     } catch (err) {
       alert(err.message || "Failed to load HR data.");
     } finally {
@@ -235,7 +317,11 @@ export default function HRPanelPage({ token, currentProfile, activeSection = "on
         shift: "day",
         work_mode: "onsite",
         monthly_salary: "30000",
+        assigned_tl_id: "",
+        assigned_deputy_manager_id: "",
         manager_id: "",
+        assigned_hod_id: "",
+        assigned_hr_id: "",
         pf_applicable: false,
         pf_number: "",
         esic_applicable: false,
@@ -296,6 +382,94 @@ export default function HRPanelPage({ token, currentProfile, activeSection = "on
     }
   };
 
+  const openPromoModal = (emp) => {
+    setPromoModalEmp(emp);
+    setPromoForm({
+      position: emp.position || "employee",
+      department: emp.department || "",
+      designation: emp.designation || "",
+      monthly_salary: String(emp.monthly_salary || "0"),
+      manager_id: emp.manager ? String(emp.manager) : "",
+    });
+  };
+
+  const handleSavePromotion = async (e) => {
+    e.preventDefault();
+    if (!promoModalEmp) return;
+    setSavingPromo(true);
+    try {
+      const res = await executivePromoteStaff(token, promoModalEmp.id, promoForm);
+      if (res.employee) {
+        setStaff((prev) => prev.map((m) => (m.id === res.employee.id ? res.employee : m)));
+      }
+      setPromoModalEmp(null);
+      if (res.detail) alert(res.detail);
+    } catch (err) {
+      alert(err.message || "Could not update rank.");
+    } finally {
+      setSavingPromo(false);
+    }
+  };
+
+  const openShiftWorkModeModal = (emp) => {
+    setShiftModalEmp(emp);
+    setShiftModalForm({
+      work_mode: emp.work_mode === "remote" ? "wfh" : emp.work_mode || "onsite",
+      shift: emp.shift === "day" || !emp.shift ? "regular" : emp.shift,
+      next_shift: emp.next_shift || "",
+      next_shift_effective_date: emp.next_shift_effective_date || "",
+      assigned_tl_id: emp.assigned_tl ? String(emp.assigned_tl) : "",
+      assigned_deputy_manager_id: emp.assigned_deputy_manager ? String(emp.assigned_deputy_manager) : "",
+      manager_id: emp.manager ? String(emp.manager) : "",
+      assigned_hod_id: emp.assigned_hod ? String(emp.assigned_hod) : "",
+      assigned_hr_id: emp.assigned_hr ? String(emp.assigned_hr) : "",
+    });
+  };
+
+  const handleSaveShiftWorkMode = async (e) => {
+    e.preventDefault();
+    if (!shiftModalEmp) return;
+    setSavingShiftModal(true);
+    try {
+      const payload = {
+        work_mode: shiftModalForm.work_mode,
+        shift: shiftModalForm.shift,
+        next_shift: shiftModalForm.next_shift,
+        next_shift_effective_date: shiftModalForm.next_shift
+          ? shiftModalForm.next_shift_effective_date || null
+          : null,
+        assigned_tl_id: shiftModalForm.assigned_tl_id || null,
+        assigned_deputy_manager_id: shiftModalForm.assigned_deputy_manager_id || null,
+        manager_id: shiftModalForm.manager_id || null,
+        assigned_hod_id: shiftModalForm.assigned_hod_id || null,
+        assigned_hr_id: shiftModalForm.assigned_hr_id || null,
+      };
+      const updated = await hrUpdateStaff(token, shiftModalEmp.id, payload);
+      setStaff((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+      setShiftModalEmp(null);
+      alert("Shift, Work Mode & Reporting Chain updated.");
+    } catch (err) {
+      alert(err.message || "Could not update Shift / Reporting Chain.");
+    } finally {
+      setSavingShiftModal(false);
+    }
+  };
+
+  const handleDecideProfileRequest = async (reqObj, decision) => {
+    const note = prompt(
+      `HR Note for ${decision.toUpperCase()} (${reqObj.employee_name}'s Profile Change):`,
+      decision === "approved" ? "Verified & applied by HR" : "Rejected by HR"
+    );
+    if (note === null) return;
+    try {
+      const updated = await hrDecideProfileRequest(token, reqObj.id, decision, note);
+      setProfileRequests((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      if (decision === "approved") loadData();
+    } catch (err) {
+      alert(err.message || "Could not update profile request.");
+    }
+  };
+
   const handleResetMfa = async (emp) => {
     if (!confirm(`Reset Google Authenticator MFA for ${emp.full_name} (${emp.employee_code})?`)) return;
     try {
@@ -332,6 +506,73 @@ export default function HRPanelPage({ token, currentProfile, activeSection = "on
       setRouteLeaveModal(null);
     } catch (err) {
       alert(err.message);
+    }
+  };
+
+  const handleOtDecision = async (rec, approved) => {
+    const otInput = approved
+      ? prompt(
+          `Approve OT hours for ${rec.employee_name} on ${rec.date} (Candidate: ${rec.overtime_candidate_hours}h):`,
+          String(rec.overtime_candidate_hours || "1.00")
+        )
+      : "0";
+    if (otInput === null) return;
+    try {
+      const updated = await hrApproveOvertime(token, rec.id, {
+        approved,
+        overtime_hours: otInput,
+        note: approved ? "OT approved by HR" : "OT rejected by HR — counted as standard day",
+      });
+      setRecords((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+    } catch (err) {
+      alert(err.message || "Could not update OT.");
+    }
+  };
+
+  const handleHrTicketReply = async (e) => {
+    e.preventDefault();
+    if (!selectedTicket || !ticketReply.trim()) return;
+    try {
+      const updated = await replyTicket(token, selectedTicket.id, ticketReply.trim());
+      setTickets((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      setSelectedTicket(updated);
+      setTicketReply("");
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  const handleConfirmTransfer = async (e) => {
+    e.preventDefault();
+    if (!transferModal) return;
+    try {
+      const updated = await transferTicket(token, transferModal.id, {
+        target_role: transferTargetRole,
+        ...(transferHandlerId ? { target_handler_id: transferHandlerId } : {}),
+        note: transferNote,
+      });
+      setTickets((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      setSelectedTicket(updated);
+      setTransferModal(null);
+      setTransferNote("");
+    } catch (err) {
+      alert(err.message || "Transfer failed.");
+    }
+  };
+
+  const handleHrTicketDecision = async (ticket, decision) => {
+    const note = prompt(
+      `Confirm ${decision.toUpperCase()} for ${ticket.ticket_number} (${ticket.employee_name}):`,
+      decision === "approved" || decision === "resolved" ? "Approved & resolved by HR" : "Rejected by HR"
+    );
+    if (note === null) return;
+    try {
+      const updated = await decideTicket(token, ticket.id, { status: decision, note });
+      setTickets((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      setSelectedTicket(updated);
+      loadData();
+    } catch (err) {
+      alert(err.message || "Could not finalize ticket.");
     }
   };
 
@@ -395,8 +636,35 @@ export default function HRPanelPage({ token, currentProfile, activeSection = "on
 
   const filteredStaff =
     activeSection === "admin_accounts"
-      ? staff.filter((s) => s.role === "hr" || s.role === "admin" || s.role === "manager")
+      ? staff.filter(
+          (s) =>
+            s.role === "executive" ||
+            s.role === "hr" ||
+            s.role === "admin" ||
+            s.role === "manager" ||
+            EXECUTIVE_POSITIONS.has(s.position)
+        )
       : staff;
+
+  const isSuperuserCaller = Boolean(currentProfile?.is_superuser);
+  const isHrSupervisorOrExec = Boolean(
+    isSuperuserCaller ||
+      currentProfile?.is_high_level ||
+      currentProfile?.hr_tier === "hr_supervisor"
+  );
+  const canEditTarget = (emp) => {
+    const protectedTarget =
+      emp.is_superuser ||
+      emp.role === "executive" ||
+      emp.role === "admin" ||
+      EXECUTIVE_POSITIONS.has(emp.position) ||
+      emp.position === "hr_supervisor";
+    if (protectedTarget) return isSuperuserCaller;
+    if (emp.role === "hr" || HR_POSITIONS.has(emp.position)) {
+      return isSuperuserCaller || currentProfile?.hr_tier === "hr_supervisor";
+    }
+    return true;
+  };
 
   const grossEst =
     Number(payoutForm.basic_pay || 0) +
@@ -476,8 +744,8 @@ export default function HRPanelPage({ token, currentProfile, activeSection = "on
                 <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
                   <UserPlus className="w-4 h-4 text-brand-600" />
                   {activeSection === "admin_accounts"
-                    ? "Provision Manager / HR / Admin Access"
-                    : "Employee Onboarding Form"}
+                    ? "Super Admin: C-Suite / Leadership / HR Access"
+                    : "Employee & Leadership Onboarding"}
                 </h2>
                 <p className="text-[11px] text-slate-500 mt-0.5">
                   Auto-generates Employee ID (<strong>{codePreview}</strong>). In AWS SES Sandbox, sends SES verification email first and dispatches onboarding credentials automatically once clicked.
@@ -532,9 +800,12 @@ export default function HRPanelPage({ token, currentProfile, activeSection = "on
                   onChange={(e) => setStaffForm({ ...staffForm, position: e.target.value })}
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold"
                 >
-                  {POSITIONS.filter((p) =>
-                    currentProfile?.is_superuser ? true : !["hr_manager", "admin"].includes(p.value)
-                  ).map((p) => (
+                  {POSITIONS.filter((p) => {
+                    if (isSuperuserCaller) return true;
+                    if (EXECUTIVE_POSITIONS.has(p.value) || p.value === "hr_supervisor") return false;
+                    if (HR_POSITIONS.has(p.value)) return isHrSupervisorOrExec;
+                    return true;
+                  }).map((p) => (
                     <option key={p.value} value={p.value}>
                       {p.label}
                     </option>
@@ -586,7 +857,39 @@ export default function HRPanelPage({ token, currentProfile, activeSection = "on
                 />
               </div>
               <div>
-                <label className="block font-bold text-slate-700 mb-1">Reporting Manager / TL</label>
+                <label className="block font-bold text-slate-700 mb-1">Assign Team Leader (TL)</label>
+                <select
+                  value={staffForm.assigned_tl_id}
+                  onChange={(e) => setStaffForm({ ...staffForm, assigned_tl_id: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
+                >
+                  <option value="">Select Team Leader (Optional)</option>
+                  {(reportingOptions.tls || []).map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.full_name} ({m.position_label})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Assign Deputy Manager</label>
+                <select
+                  value={staffForm.assigned_deputy_manager_id}
+                  onChange={(e) =>
+                    setStaffForm({ ...staffForm, assigned_deputy_manager_id: e.target.value })
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
+                >
+                  <option value="">Select Deputy Manager (Optional)</option>
+                  {(reportingOptions.deputy_managers || []).map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.full_name} ({m.position_label})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Assign Manager</label>
                 <select
                   value={staffForm.manager_id}
                   onChange={(e) => setStaffForm({ ...staffForm, manager_id: e.target.value })}
@@ -594,6 +897,21 @@ export default function HRPanelPage({ token, currentProfile, activeSection = "on
                 >
                   <option value="">None / Operations Head</option>
                   {managers.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.full_name} ({m.position_label})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Assign Dedicated HR *</label>
+                <select
+                  value={staffForm.assigned_hr_id}
+                  onChange={(e) => setStaffForm({ ...staffForm, assigned_hr_id: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold"
+                >
+                  <option value="">Auto / Self HR Desk</option>
+                  {(reportingOptions.hrs || []).map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.full_name} ({m.position_label})
                     </option>
@@ -626,40 +944,39 @@ export default function HRPanelPage({ token, currentProfile, activeSection = "on
                 <select
                   value={staffForm.shift}
                   onChange={(e) => setStaffForm({ ...staffForm, shift: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold"
                 >
-                  <option value="day">General Day (9:30 AM – 6:30 PM)</option>
-                  <option value="morning">Morning (6:00 AM – 3:00 PM)</option>
-                  <option value="evening">Evening (2:00 PM – 11:00 PM)</option>
-                  <option value="night">Night (10:00 PM – 7:00 AM)</option>
-                  <option value="rotational">Rotational Shift</option>
+                  <option value="regular">Regular Shift (9:00 AM – 5:00 PM)</option>
+                  <option value="evening">Evening Shift (5:00 PM – 1:00 AM)</option>
+                  <option value="night">Night Shift (1:00 AM – 9:00 AM)</option>
                 </select>
               </div>
               <div>
-                <label className="block font-bold text-slate-700 mb-1">Work Mode *</label>
+                <label className="block font-bold text-slate-700 mb-1">Work Mode (HR Controlled) *</label>
                 <select
                   value={staffForm.work_mode}
                   onChange={(e) => setStaffForm({ ...staffForm, work_mode: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold"
                 >
-                  <option value="onsite">On-Site</option>
-                  <option value="hybrid">Hybrid</option>
-                  <option value="remote">Remote</option>
+                  <option value="onsite">On-Site (Strict Office)</option>
+                  <option value="hybrid">Hybrid Mode</option>
+                  <option value="wfh">Work From Home (WFH)</option>
                 </select>
               </div>
 
-              {currentProfile?.is_superuser && (
+              {isSuperuserCaller && (
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Portal Access Role</label>
+                  <label className="block font-bold text-slate-700 mb-1">Portal Access Tier (Super Admin)</label>
                   <select
                     value={staffForm.role}
                     onChange={(e) => setStaffForm({ ...staffForm, role: e.target.value })}
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-bold"
                   >
                     <option value="employee">Employee</option>
-                    <option value="manager">Manager / Team Lead</option>
+                    <option value="manager">Manager / TL / Dept Head</option>
                     <option value="hr">HR Manager</option>
-                    <option value="admin">System Admin (Superuser)</option>
+                    <option value="executive">Executive Leadership (CEO/CFO/COO/Founder)</option>
+                    <option value="admin">Super Admin (Full Control)</option>
                   </select>
                 </div>
               )}
@@ -839,16 +1156,29 @@ export default function HRPanelPage({ token, currentProfile, activeSection = "on
                       </div>
                     </td>
                     <td className="py-3 px-4">
-                      <div className="font-semibold">
-                        {emp.position_label} ({emp.designation})
+                      <div className="font-semibold flex flex-wrap items-center gap-1.5">
+                        <span>{emp.position_label} ({emp.designation})</span>
+                        {emp.attendance_exempt && (
+                          <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[9px] font-extrabold uppercase">
+                            No Att
+                          </span>
+                        )}
                       </div>
                       <div className="text-[11px] text-slate-400">
                         {emp.department} • {emp.employment_type_label || emp.role}
                       </div>
+                      <div className="text-[10px] text-indigo-700 font-semibold mt-0.5">
+                        {emp.shift_label || emp.shift} • Mode: {emp.work_mode_label || emp.work_mode}
+                      </div>
                     </td>
                     <td className="py-3 px-4">
                       <div className="text-[11px] text-slate-700">
-                        Mgr: <strong>{emp.manager_name || emp.reporting_manager || "—"}</strong>
+                        TL: <strong>{emp.assigned_tl_name || "—"}</strong> • Mgr:{" "}
+                        <strong>{emp.manager_name || emp.reporting_manager || "—"}</strong>
+                      </div>
+                      <div className="text-[10px] text-slate-500">
+                        DepMgr: {emp.assigned_deputy_manager_name || "—"} • HR:{" "}
+                        <strong className="text-brand-700">{emp.assigned_hr_name || "—"}</strong>
                       </div>
                       <div className="text-[10px] text-slate-400">
                         {emp.pf_applicable ? "PF ✓" : "PF —"} • {emp.esic_applicable ? "ESIC ✓" : "ESIC —"}
@@ -865,31 +1195,55 @@ export default function HRPanelPage({ token, currentProfile, activeSection = "on
                           Dispatch Mail
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => handleResendEmail(emp)}
-                        className="px-2 py-1 rounded-lg bg-brand-50 text-brand-700 font-bold text-[11px]"
-                      >
-                        Reset/Mail
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleResetMfa(emp)}
-                        className="px-2 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 font-bold text-[11px]"
-                      >
-                        {emp.mfa_enabled ? "Reset MFA" : "MFA Pending"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleActive(emp)}
-                        className={`px-2 py-1 rounded-lg font-bold text-[11px] ${
-                          emp.is_active
-                            ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                            : "bg-rose-50 text-rose-700 border border-rose-200"
-                        }`}
-                      >
-                        {emp.is_active ? "Active" : "Suspended"}
-                      </button>
+                      {(currentProfile?.is_high_level || isSuperuserCaller) && canEditTarget(emp) && (
+                        <button
+                          type="button"
+                          onClick={() => openPromoModal(emp)}
+                          className="px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px]"
+                        >
+                          Promote / Rank
+                        </button>
+                      )}
+                      {canEditTarget(emp) ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openShiftWorkModeModal(emp)}
+                            className="px-2 py-1 rounded-lg bg-sky-50 text-sky-800 border border-sky-200 font-bold text-[11px]"
+                          >
+                            Shift / Chain
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleResendEmail(emp)}
+                            className="px-2 py-1 rounded-lg bg-brand-50 text-brand-700 font-bold text-[11px]"
+                          >
+                            Reset/Mail
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleResetMfa(emp)}
+                            className="px-2 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 font-bold text-[11px]"
+                          >
+                            {emp.mfa_enabled ? "Reset MFA" : emp.mfa_exempt ? "No MFA" : "MFA Pending"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleActive(emp)}
+                            className={`px-2 py-1 rounded-lg font-bold text-[11px] ${
+                              emp.is_active
+                                ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                : "bg-rose-50 text-rose-700 border border-rose-200"
+                            }`}
+                          >
+                            {emp.is_active ? "Active" : "Suspended"}
+                          </button>
+                        </>
+                      ) : (
+                        <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-500 font-bold text-[10px] uppercase">
+                          Super Admin Only
+                        </span>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -1078,8 +1432,41 @@ export default function HRPanelPage({ token, currentProfile, activeSection = "on
                       {r.check_out_at ? new Date(r.check_out_at).toLocaleTimeString() : "Active"}
                     </td>
                     <td className="py-3 px-4">{r.total_break_minutes || 0}m</td>
-                    <td className="py-3 px-4 font-bold">{r.hours_worked} hrs</td>
-                    <td className="py-3 px-4 text-right">
+                    <td className="py-3 px-4">
+                      <div className="font-bold">{r.hours_worked} hrs</div>
+                      {Number(r.overtime_candidate_hours || 0) > 0 && (
+                        <div
+                          className={`text-[10px] font-bold ${
+                            r.overtime_approved ? "text-emerald-700" : "text-amber-700"
+                          }`}
+                        >
+                          {r.overtime_approved
+                            ? `OT Approved: +${r.overtime_approved_hours}h`
+                            : `OT Pending HR: +${r.overtime_candidate_hours}h`}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-right space-x-1 whitespace-nowrap">
+                      {Number(r.overtime_candidate_hours || 0) > 0 && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleOtDecision(r, true)}
+                            className="px-2 py-1 rounded-lg bg-emerald-600 text-white font-bold text-[10px]"
+                          >
+                            {r.overtime_approved ? "Edit OT" : "Approve OT"}
+                          </button>
+                          {r.overtime_approved && (
+                            <button
+                              type="button"
+                              onClick={() => handleOtDecision(r, false)}
+                              className="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 font-bold text-[10px]"
+                            >
+                              Revoke OT
+                            </button>
+                          )}
+                        </>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -1140,70 +1527,321 @@ export default function HRPanelPage({ token, currentProfile, activeSection = "on
             </div>
           </div>
         </div>
-      ) : activeSection === "att_requests" ? (
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-card overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase text-[11px]">
-                <th className="py-3 px-4">Employee</th>
-                <th className="py-3 px-4">Date &amp; Requested Status</th>
-                <th className="py-3 px-4">Timings &amp; Reason</th>
-                <th className="py-3 px-4">Status</th>
-                <th className="py-3 px-4 text-right">HR Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {attRequests.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="py-10 text-center text-slate-400">
-                    No attendance regularization requests submitted.
-                  </td>
-                </tr>
+      ) : activeSection === "tickets" ? (
+        <div className="grid lg:grid-cols-12 gap-5 items-start text-xs">
+          <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 shadow-card overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+              <div className="font-extrabold text-sm text-slate-900 flex items-center gap-2">
+                <LifeBuoy className="w-4 h-4 text-brand-600" />
+                Scoped HR Ticket Queue ({tickets.length})
+              </div>
+            </div>
+            <div className="divide-y divide-slate-100 max-h-[540px] overflow-y-auto">
+              {tickets.length === 0 ? (
+                <div className="p-6 text-center text-slate-400">
+                  No tickets in your HR queue.
+                </div>
               ) : (
-                attRequests.map((r) => (
-                  <tr key={r.id}>
-                    <td className="py-3 px-4">
-                      <div className="font-bold text-slate-900">{r.employee_name}</div>
-                      <div className="text-[11px] text-slate-400">{r.employee_code}</div>
-                    </td>
-                    <td className="py-3 px-4">
-                      <div className="font-bold">{r.date}</div>
-                      <div className="text-[11px] uppercase font-bold text-brand-700">
-                        {r.requested_status}
+                tickets.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setSelectedTicket(t)}
+                    className={`w-full text-left p-4 flex items-start justify-between gap-2 hover:bg-slate-50 transition ${
+                      selectedTicket?.id === t.id ? "bg-indigo-50/70" : ""
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-mono font-extrabold text-brand-700">
+                        {t.ticket_number} • {t.employee_name}
                       </div>
-                    </td>
-                    <td className="py-3 px-4">
-                      <div className="text-[11px] font-mono text-slate-600">
-                        {r.requested_check_in || "—"} to {r.requested_check_out || "—"}
+                      <div className="font-bold text-slate-900 truncate mt-0.5">{t.subject}</div>
+                      <div className="text-[11px] text-slate-500">
+                        {t.category_label} • Handler: {t.current_handler_name || "HR"}
                       </div>
-                      <div className="text-slate-600">{r.reason}</div>
-                    </td>
-                    <td className="py-3 px-4 uppercase font-bold">{r.status}</td>
-                    <td className="py-3 px-4 text-right space-x-1">
-                      {r.status === "pending" && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => handleAttRequestDecision(r, "approved")}
-                            className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-bold"
-                          >
-                            Approve &amp; Update
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleAttRequestDecision(r, "rejected")}
-                            className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-bold"
-                          >
-                            Reject
-                          </button>
-                        </>
-                      )}
-                    </td>
-                  </tr>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-bold uppercase text-[10px] shrink-0">
+                      {t.status}
+                    </span>
+                  </button>
                 ))
               )}
-            </tbody>
-          </table>
+            </div>
+          </div>
+
+          <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 shadow-card space-y-4">
+            {!selectedTicket ? (
+              <div className="py-16 text-center text-slate-400">
+                Select a ticket on the left to review, transfer to TL/Manager/HOD, or approve.
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3">
+                  <div>
+                    <div className="font-mono font-extrabold text-brand-700">
+                      {selectedTicket.ticket_number} • {selectedTicket.employee_name} ({selectedTicket.employee_code})
+                    </div>
+                    <h3 className="text-base font-extrabold text-slate-900 mt-0.5">
+                      {selectedTicket.subject}
+                    </h3>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      {selectedTicket.category_label} • Status: <strong className="uppercase">{selectedTicket.status}</strong> • Handler:{" "}
+                      <strong>{selectedTicket.current_handler_name || "Assigned HR"}</strong>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTransferModal(selectedTicket);
+                        setTransferTargetRole("tl");
+                        setTransferHandlerId("");
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-amber-50 text-amber-800 border border-amber-200 font-bold inline-flex items-center gap-1"
+                    >
+                      <ArrowRightLeft className="w-3.5 h-3.5" /> Transfer (TL/Mgr/HOD)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleHrTicketDecision(selectedTicket, "approved")}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white font-bold inline-flex items-center gap-1"
+                    >
+                      <Check className="w-3.5 h-3.5" /> Approve
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleHrTicketDecision(selectedTicket, "rejected")}
+                      className="px-3 py-1.5 rounded-xl bg-rose-600 text-white font-bold inline-flex items-center gap-1"
+                    >
+                      <X className="w-3.5 h-3.5" /> Reject
+                    </button>
+                  </div>
+                </div>
+
+                {selectedTicket.reporting_chain?.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 text-[11px]">
+                    {selectedTicket.reporting_chain.map((rc) => (
+                      <span
+                        key={rc.role_key}
+                        className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 font-semibold"
+                      >
+                        {rc.role_label}: <strong>{rc.full_name}</strong>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="space-y-2 max-h-[280px] overflow-y-auto pr-1">
+                  {(selectedTicket.messages || []).map((m) => (
+                    <div
+                      key={m.id}
+                      className={`p-3 rounded-xl border ${
+                        m.is_transfer_event
+                          ? "bg-amber-50/70 border-amber-200"
+                          : "bg-slate-50 border-slate-200"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-[11px] font-bold mb-1">
+                        <span>
+                          {m.sender_name} ({m.sender_role})
+                        </span>
+                        <span className="text-slate-400 font-normal">
+                          {new Date(m.created_at).toLocaleString()}
+                        </span>
+                      </div>
+                      <p className="whitespace-pre-wrap text-slate-700">{m.message}</p>
+                    </div>
+                  ))}
+                </div>
+
+                <form onSubmit={handleHrTicketReply} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={ticketReply}
+                    onChange={(e) => setTicketReply(e.target.value)}
+                    placeholder="Reply to employee or lead..."
+                    className="flex-1 px-3 py-2 rounded-xl border border-slate-300"
+                  />
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-xl bg-brand-600 text-white font-bold"
+                  >
+                    Send Reply
+                  </button>
+                </form>
+              </>
+            )}
+          </div>
+        </div>
+      ) : activeSection === "att_requests" ? (
+        <div className="space-y-6">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-card overflow-x-auto">
+            <div className="px-4 py-3 border-b border-slate-200 font-extrabold text-sm text-slate-900">
+              Attendance Regularization &amp; Late Check-In Requests ({attRequests.length})
+            </div>
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase text-[11px]">
+                  <th className="py-3 px-4">Employee</th>
+                  <th className="py-3 px-4">Date &amp; Requested Status</th>
+                  <th className="py-3 px-4">Timings &amp; Reason</th>
+                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4 text-right">HR Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {attRequests.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-10 text-center text-slate-400">
+                      No attendance regularization requests submitted.
+                    </td>
+                  </tr>
+                ) : (
+                  attRequests.map((r) => (
+                    <tr key={r.id}>
+                      <td className="py-3 px-4">
+                        <div className="font-bold text-slate-900">{r.employee_name}</div>
+                        <div className="text-[11px] text-slate-400">{r.employee_code}</div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="font-bold">{r.date}</div>
+                        <div className="text-[11px] uppercase font-bold text-brand-700">
+                          {r.requested_status}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="text-[11px] font-mono text-slate-600">
+                          {r.requested_check_in || "—"} to {r.requested_check_out || "—"}
+                        </div>
+                        <div className="text-slate-600">{r.reason}</div>
+                      </td>
+                      <td className="py-3 px-4 uppercase font-bold">{r.status}</td>
+                      <td className="py-3 px-4 text-right space-x-1">
+                        {r.status === "pending" && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleAttRequestDecision(r, "approved")}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-bold"
+                            >
+                              Approve &amp; Update
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleAttRequestDecision(r, "rejected")}
+                              className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-bold"
+                            >
+                              Reject
+                            </button>
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-card overflow-x-auto">
+            <div className="px-4 py-3 border-b border-slate-200 font-extrabold text-sm text-slate-900">
+              Profile &amp; Photo Change Approval Queue ({profileRequests.length})
+            </div>
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase text-[11px]">
+                  <th className="py-3 px-4">Employee</th>
+                  <th className="py-3 px-4">Requested Changes</th>
+                  <th className="py-3 px-4">New Photo &amp; Reason</th>
+                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4 text-right">HR Decision</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {profileRequests.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-10 text-center text-slate-400">
+                      No employee profile or photo change requests pending.
+                    </td>
+                  </tr>
+                ) : (
+                  profileRequests.map((pr) => (
+                    <tr key={pr.id}>
+                      <td className="py-3 px-4">
+                        <div className="font-bold text-slate-900">{pr.employee_name}</div>
+                        <div className="text-[11px] text-slate-400">{pr.employee_code}</div>
+                      </td>
+                      <td className="py-3 px-4 space-y-0.5 text-[11px]">
+                        {Object.entries(pr.requested_data || {}).map(([k, v]) => (
+                          <div key={k}>
+                            <span className="font-bold capitalize text-slate-600">
+                              {k.replace(/_/g, " ")}:
+                            </span>{" "}
+                            <span className="text-slate-900">{String(v || "—")}</span>
+                          </div>
+                        ))}
+                        {Object.keys(pr.requested_data || {}).length === 0 && !pr.requested_avatar_url && (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="flex items-center gap-2.5">
+                          {pr.requested_avatar_url && (
+                            <a
+                              href={pr.requested_avatar_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="w-10 h-10 rounded-lg overflow-hidden border border-slate-200 shrink-0"
+                            >
+                              <img
+                                src={pr.requested_avatar_url}
+                                alt="Requested Avatar"
+                                className="w-full h-full object-cover"
+                              />
+                            </a>
+                          )}
+                          <span className="text-slate-600">{pr.reason || "Profile detail update"}</span>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                            pr.status === "approved"
+                              ? "bg-emerald-50 text-emerald-700"
+                              : pr.status === "rejected"
+                              ? "bg-rose-50 text-rose-700"
+                              : "bg-amber-50 text-amber-700"
+                          }`}
+                        >
+                          {pr.status}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right space-x-1 whitespace-nowrap">
+                        {pr.status === "pending" && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleDecideProfileRequest(pr, "approved")}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-bold"
+                            >
+                              Approve &amp; Apply
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDecideProfileRequest(pr, "rejected")}
+                              className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-bold"
+                            >
+                              Reject
+                            </button>
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       ) : (
         <div className="space-y-4">
@@ -1402,6 +2040,415 @@ export default function HRPanelPage({ token, currentProfile, activeSection = "on
               </button>
               <button type="submit" className="px-4 py-2 rounded-xl bg-brand-600 text-white font-bold">
                 Save Attendance
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Transfer Ticket Modal */}
+      {transferModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm overflow-y-auto p-4 flex items-start sm:items-center justify-center">
+          <form
+            onSubmit={handleConfirmTransfer}
+            className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-4 text-xs my-auto"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold text-slate-900">
+                Transfer Ticket {transferModal.ticket_number}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setTransferModal(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Transfer To Role *</label>
+              <select
+                value={transferTargetRole}
+                onChange={(e) => setTransferTargetRole(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold"
+              >
+                <option value="tl">Employee&apos;s Assigned Team Leader (TL)</option>
+                <option value="deputy_manager">Employee&apos;s Deputy Manager</option>
+                <option value="manager">Employee&apos;s Manager</option>
+                <option value="hod">Department Head (HOD)</option>
+                <option value="hr">Custom / Selected Handler Below</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">
+                Explicit Handler Override (Optional)
+              </label>
+              <select
+                value={transferHandlerId}
+                onChange={(e) => setTransferHandlerId(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
+              >
+                <option value="">Auto-resolve from employee&apos;s assigned chain</option>
+                {managers.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.full_name} ({m.position_label} • {m.department})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Transfer Note</label>
+              <textarea
+                rows={3}
+                value={transferNote}
+                onChange={(e) => setTransferNote(e.target.value)}
+                placeholder="Reason or verification requested from TL / Manager / HOD..."
+                className="w-full px-3 py-2 rounded-xl border border-slate-300"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setTransferModal(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 font-bold text-slate-600"
+              >
+                Cancel
+              </button>
+              <button type="submit" className="px-5 py-2 rounded-xl bg-amber-600 text-white font-bold">
+                Transfer Ticket
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* HR Shift, Work Mode & Reporting Chain Control Modal */}
+      {shiftModalEmp && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm overflow-y-auto p-4 flex items-start sm:items-center justify-center">
+          <form
+            onSubmit={handleSaveShiftWorkMode}
+            className="w-full max-w-lg bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-4 text-xs my-auto max-h-[92vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">
+                  Shift, Work Mode &amp; Reporting Chain
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  {shiftModalEmp.employee_code} — {shiftModalEmp.full_name}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShiftModalEmp(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Work Mode (HR Controlled)</label>
+              <select
+                value={shiftModalForm.work_mode}
+                onChange={(e) => setShiftModalForm({ ...shiftModalForm, work_mode: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold"
+              >
+                <option value="onsite">On-Site (Strict Office)</option>
+                <option value="hybrid">Hybrid Mode</option>
+                <option value="wfh">Work From Home (WFH)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Assigned Shift Timing</label>
+              <select
+                value={shiftModalForm.shift}
+                onChange={(e) => setShiftModalForm({ ...shiftModalForm, shift: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold"
+              >
+                <option value="regular">Regular Shift (9:00 AM – 5:00 PM)</option>
+                <option value="evening">Evening Shift (5:00 PM – 1:00 AM)</option>
+                <option value="night">Night Shift (1:00 AM – 9:00 AM)</option>
+              </select>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+              <div className="text-[11px] font-bold text-slate-700">
+                Schedule Advance Shift Change (Optional)
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <select
+                  value={shiftModalForm.next_shift}
+                  onChange={(e) => setShiftModalForm({ ...shiftModalForm, next_shift: e.target.value })}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                >
+                  <option value="">No Scheduled Shift</option>
+                  <option value="regular">Regular (9am–5pm)</option>
+                  <option value="evening">Evening (5pm–1am)</option>
+                  <option value="night">Night (1am–9am)</option>
+                </select>
+                <input
+                  type="date"
+                  min={new Date(Date.now() + 86400000).toISOString().slice(0, 10)}
+                  value={shiftModalForm.next_shift_effective_date}
+                  onChange={(e) =>
+                    setShiftModalForm({
+                      ...shiftModalForm,
+                      next_shift_effective_date: e.target.value,
+                    })
+                  }
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                />
+              </div>
+            </div>
+            <div className="p-3 rounded-xl bg-indigo-50/60 border border-indigo-200 space-y-2.5">
+              <div className="text-[11px] font-extrabold text-indigo-950">
+                Reporting &amp; Work Assignment Chain
+              </div>
+              <div className="grid sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                    Team Leader (TL)
+                  </label>
+                  <select
+                    value={shiftModalForm.assigned_tl_id}
+                    onChange={(e) =>
+                      setShiftModalForm({ ...shiftModalForm, assigned_tl_id: e.target.value })
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                  >
+                    <option value="">None</option>
+                    {(reportingOptions.tls || [])
+                      .filter((x) => x.id !== shiftModalEmp.id)
+                      .map((x) => (
+                        <option key={x.id} value={x.id}>
+                          {x.full_name} ({x.employee_code})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                    Deputy Manager
+                  </label>
+                  <select
+                    value={shiftModalForm.assigned_deputy_manager_id}
+                    onChange={(e) =>
+                      setShiftModalForm({
+                        ...shiftModalForm,
+                        assigned_deputy_manager_id: e.target.value,
+                      })
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                  >
+                    <option value="">None</option>
+                    {(reportingOptions.deputy_managers || [])
+                      .filter((x) => x.id !== shiftModalEmp.id)
+                      .map((x) => (
+                        <option key={x.id} value={x.id}>
+                          {x.full_name} ({x.employee_code})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                    Reporting Manager
+                  </label>
+                  <select
+                    value={shiftModalForm.manager_id}
+                    onChange={(e) =>
+                      setShiftModalForm({ ...shiftModalForm, manager_id: e.target.value })
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                  >
+                    <option value="">None</option>
+                    {(reportingOptions.managers || managers || [])
+                      .filter((x) => x.id !== shiftModalEmp.id)
+                      .map((x) => (
+                        <option key={x.id} value={x.id}>
+                          {x.full_name} ({x.employee_code})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                    Department Head (HOD)
+                  </label>
+                  <select
+                    value={shiftModalForm.assigned_hod_id}
+                    onChange={(e) =>
+                      setShiftModalForm({ ...shiftModalForm, assigned_hod_id: e.target.value })
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                  >
+                    <option value="">None</option>
+                    {(reportingOptions.hods || [])
+                      .filter((x) => x.id !== shiftModalEmp.id)
+                      .map((x) => (
+                        <option key={x.id} value={x.id}>
+                          {x.full_name} ({x.employee_code})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                    Assigned HR
+                  </label>
+                  <select
+                    value={shiftModalForm.assigned_hr_id}
+                    onChange={(e) =>
+                      setShiftModalForm({ ...shiftModalForm, assigned_hr_id: e.target.value })
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                  >
+                    <option value="">Auto / Default HR</option>
+                    {(reportingOptions.hrs || [])
+                      .filter((x) => x.id !== shiftModalEmp.id)
+                      .map((x) => (
+                        <option key={x.id} value={x.id}>
+                          {x.full_name} ({x.employee_code})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShiftModalEmp(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 font-bold text-slate-600"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingShiftModal}
+                className="px-5 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-bold"
+              >
+                {savingShiftModal ? "Saving..." : "Apply Controls"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Executive Promote / Rank Update Modal */}
+      {promoModalEmp && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm overflow-y-auto p-4 flex items-start sm:items-center justify-center">
+          <form
+            onSubmit={handleSavePromotion}
+            className="w-full max-w-lg bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-4 text-xs my-auto"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">
+                  Promote / Update Rank &amp; Compensation
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  {promoModalEmp.employee_code} — {promoModalEmp.full_name} ({promoModalEmp.email})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPromoModalEmp(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">New Position / Rank *</label>
+                <select
+                  value={promoForm.position}
+                  onChange={(e) => setPromoForm({ ...promoForm, position: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold"
+                >
+                  {POSITIONS.filter((p) => {
+                    if (isSuperuserCaller) return true;
+                    if (EXECUTIVE_POSITIONS.has(p.value) || p.value === "hr_supervisor") return false;
+                    if (HR_POSITIONS.has(p.value)) return isHrSupervisorOrExec;
+                    return true;
+                  }).map((p) => (
+                    <option key={p.value} value={p.value}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Department *</label>
+                <input
+                  type="text"
+                  required
+                  value={promoForm.department}
+                  onChange={(e) => setPromoForm({ ...promoForm, department: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Designation Title *</label>
+                <input
+                  type="text"
+                  required
+                  value={promoForm.designation}
+                  onChange={(e) => setPromoForm({ ...promoForm, designation: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Monthly Salary (₹) *</label>
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  value={promoForm.monthly_salary}
+                  onChange={(e) => setPromoForm({ ...promoForm, monthly_salary: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-bold text-slate-700 mb-1">Reporting Manager</label>
+                <select
+                  value={promoForm.manager_id}
+                  onChange={(e) => setPromoForm({ ...promoForm, manager_id: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
+                >
+                  <option value="">None / Executive Direct</option>
+                  {managers
+                    .filter((m) => m.id !== promoModalEmp.id)
+                    .map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.full_name} ({m.position_label} • {m.department})
+                      </option>
+                    ))}
+                </select>
+              </div>
+            </div>
+
+            {!isSuperuserCaller && (
+              <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-800 font-semibold">
+                Note: Only Super Admin can assign or modify Highest Ranks (CEO, Founder, CFO, COO, CTO, Director, Admin) or HR roles.
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPromoModalEmp(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 font-bold text-slate-600"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingPromo}
+                className="px-5 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-bold"
+              >
+                {savingPromo ? "Saving..." : "Apply Rank Update"}
               </button>
             </div>
           </form>

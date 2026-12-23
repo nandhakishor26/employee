@@ -7,7 +7,11 @@ import {
   useNavigate,
 } from "react-router-dom";
 import {
+  AlertTriangle,
+  Award,
   BadgeCheck,
+  Bell,
+  Building2,
   CalendarDays,
   Camera,
   CheckCircle2,
@@ -15,15 +19,23 @@ import {
   Clock,
   Coffee,
   CreditCard,
+  Crown,
   Download,
   ExternalLink,
   FileText,
   GraduationCap,
+  Inbox,
   IndianRupee,
   LayoutDashboard,
+  LifeBuoy,
   Loader2,
+  Lock,
   LogOut,
+  Mail,
   Menu,
+  Monitor,
+  PanelLeftClose,
+  PanelLeftOpen,
   Play,
   Shield,
   User,
@@ -34,13 +46,12 @@ import {
 } from "lucide-react";
 import {
   applyLeave,
-  createWorkLog,
+  detectClientDeviceType,
   fetchAttendanceMonth,
   fetchEmployeeWorkspace,
   punchAttendance,
   submitAttendanceRequest,
   updateMyProfile,
-  updateWorkLog,
 } from "./services/api";
 import { downloadOfficialPayslipPdf } from "./utils/pdfGenerators";
 import LoginPage from "./pages/LoginPage";
@@ -50,14 +61,20 @@ import VirtualIdCardPage from "./pages/VirtualIdCardPage";
 import PublicVerifyIdPage from "./pages/PublicVerifyIdPage";
 import HRPanelPage from "./pages/HRPanelPage";
 import ManagerPanelPage from "./pages/ManagerPanelPage";
+import TicketsPage from "./pages/TicketsPage";
+import InboxPage from "./pages/InboxPage";
+import WorkLogsPage from "./pages/WorkLogsPage";
 
 const TOKEN_KEY = "gbt_employee_token";
 const PROFILE_HINT_KEY = "gbt_employee_profile_hint";
+const SIDEBAR_COLLAPSED_KEY = "gbt_employee_sidebar_collapsed";
 
 const TAB_TO_PATH = {
   dashboard: "/dashboard",
   id_card: "/id-card",
   attendance: "/attendance",
+  tickets: "/tickets",
+  inbox: "/inbox",
   work_logs: "/work-logs",
   leaves: "/leaves",
   payouts: "/payouts",
@@ -66,6 +83,7 @@ const TAB_TO_PATH = {
   hr_admin_accounts: "/hr/admin-accounts",
   hr_onboarding: "/hr/onboarding",
   hr_staff: "/hr/staff",
+  hr_tickets: "/hr/tickets",
   hr_leaves: "/hr/leaves",
   hr_attendance: "/hr/attendance",
   hr_att_requests: "/hr/attendance-requests",
@@ -109,9 +127,35 @@ export default function App() {
   const [workspace, setWorkspace] = useState(null);
   const [loading, setLoading] = useState(Boolean(token));
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleSidebarCollapsed = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SIDEBAR_COLLAPSED_KEY, next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
-  // Attendance controls & calendar
-  const [attMode, setAttMode] = useState("present");
+  // Attendance controls & calendar (Desktop PC check-in/out enforcement)
+  const [isMobileDevice, setIsMobileDevice] = useState(
+    () => detectClientDeviceType().device_type === "mobile"
+  );
+  useEffect(() => {
+    const onResize = () =>
+      setIsMobileDevice(detectClientDeviceType().device_type === "mobile");
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
   const [attSummary, setAttSummary] = useState("");
   const [punching, setPunching] = useState(false);
   const [attMonth, setAttMonth] = useState(() => new Date().toISOString().slice(0, 7));
@@ -125,15 +169,6 @@ export default function App() {
   });
   const [savingAttReq, setSavingAttReq] = useState(false);
 
-  // Work log form
-  const [workForm, setWorkForm] = useState({
-    title: "",
-    description: "",
-    hours_spent: "2.0",
-    status: "in_progress",
-  });
-  const [savingWork, setSavingWork] = useState(false);
-
   // Leave form
   const [leaveForm, setLeaveForm] = useState({
     leave_type: "casual",
@@ -143,15 +178,19 @@ export default function App() {
   });
   const [savingLeave, setSavingLeave] = useState(false);
 
-  // Profile edit form
+  // Profile edit form (requires HR Approval)
   const [profileForm, setProfileForm] = useState({
     phone: "",
+    alternate_phone: "",
     address: "",
+    permanent_address: "",
     emergency_contact: "",
     blood_group: "",
+    reason: "",
   });
   const [avatarUpload, setAvatarUpload] = useState(null);
   const [savingProfile, setSavingProfile] = useState(false);
+  const [profileNotice, setProfileNotice] = useState("");
 
   // Payslip Modal
   const [payslipModal, setPayslipModal] = useState(null);
@@ -163,17 +202,27 @@ export default function App() {
       const data = await fetchEmployeeWorkspace(tk);
       setWorkspace(data);
       setMonthCal(data.attendance_calendar || null);
-      setMustChangePassword(Boolean(data.profile?.must_change_password));
-      setOnboardingRequired(Boolean(data.profile?.onboarding_required));
+      const isHigh = Boolean(
+        data.is_high_level ||
+          data.profile?.is_high_level ||
+          data.profile?.is_superuser ||
+          data.effective_role === "admin" ||
+          data.effective_role === "executive"
+      );
+      setMustChangePassword(!isHigh && Boolean(data.profile?.must_change_password));
+      setOnboardingRequired(!isHigh && Boolean(data.profile?.onboarding_required));
       setProfileHint(data.profile || null);
       if (data.profile) {
         localStorage.setItem(PROFILE_HINT_KEY, JSON.stringify(data.profile));
       }
       setProfileForm({
         phone: data.profile?.phone || "",
+        alternate_phone: data.profile?.alternate_phone || "",
         address: data.profile?.address || "",
+        permanent_address: data.profile?.permanent_address || "",
         emergency_contact: data.profile?.emergency_contact || "",
         blood_group: data.profile?.blood_group || "",
+        reason: "",
       });
     } catch (err) {
       if (err?.code === "must_change_password") {
@@ -260,10 +309,10 @@ export default function App() {
             setProfileHint(res.profile);
           }
           const nextMustChange = Boolean(
-            res.must_change_password || res.profile?.must_change_password
+            res.must_change_password ?? res.profile?.must_change_password
           );
           const nextOnboarding = Boolean(
-            res.onboarding_required || res.profile?.onboarding_required
+            res.onboarding_required ?? res.profile?.onboarding_required
           );
           setMustChangePassword(nextMustChange);
           setOnboardingRequired(nextOnboarding);
@@ -357,22 +406,39 @@ export default function App() {
 
   const profile = workspace?.profile;
   const todayAtt = workspace?.today_attendance;
+  const shiftWindow = workspace?.shift_window || null;
   const effectiveRole =
+    workspace?.effective_role ||
     profile?.effective_role ||
     (profile?.is_superuser || profile?.role === "admin"
       ? "admin"
+      : profile?.role === "executive"
+      ? "executive"
       : profile?.role === "hr"
       ? "hr"
       : profile?.role === "manager"
       ? "manager"
       : "employee");
+  const isHighLevel = Boolean(
+    workspace?.is_high_level ||
+      profile?.is_high_level ||
+      profile?.is_superuser ||
+      effectiveRole === "admin" ||
+      effectiveRole === "executive"
+  );
+  const execSummary = workspace?.executive_summary || null;
 
   const handleAttendanceAction = async (action) => {
+    if (isMobileDevice) {
+      alert(
+        "Check-In and Check-Out are not allowed on mobile devices. Please log in from your office PC or laptop."
+      );
+      return;
+    }
     setPunching(true);
     try {
       const res = await punchAttendance(token, {
         action,
-        status: attMode,
         work_summary: attSummary,
       });
       const record = res.record || res;
@@ -380,14 +446,19 @@ export default function App() {
       setWorkspace((prev) => ({
         ...prev,
         today_attendance: record,
+        shift_window: res.shift_window || prev.shift_window,
         attendance_records: [
           record,
           ...(prev.attendance_records || []).filter((r) => r.id !== record.id),
         ],
       }));
       setAttSummary("");
+      if (res.detail && action === "check_in" && record?.is_late_checkin) {
+        alert(res.detail);
+      }
     } catch (err) {
       alert(err.message);
+      loadWorkspace(token);
     } finally {
       setPunching(false);
     }
@@ -421,36 +492,6 @@ export default function App() {
     }
   };
 
-  const handleAddWorkLog = async (e) => {
-    e.preventDefault();
-    setSavingWork(true);
-    try {
-      const log = await createWorkLog(token, workForm);
-      setWorkspace((prev) => ({
-        ...prev,
-        work_logs: [log, ...(prev.work_logs || [])],
-      }));
-      setWorkForm({ title: "", description: "", hours_spent: "2.0", status: "in_progress" });
-    } catch (err) {
-      alert(err.message);
-    } finally {
-      setSavingWork(false);
-    }
-  };
-
-  const handleToggleWorkStatus = async (log) => {
-    const next = log.status === "completed" ? "in_progress" : "completed";
-    try {
-      const updated = await updateWorkLog(token, log.id, { status: next });
-      setWorkspace((prev) => ({
-        ...prev,
-        work_logs: prev.work_logs.map((w) => (w.id === updated.id ? updated : w)),
-      }));
-    } catch (err) {
-      alert(err.message);
-    }
-  };
-
   const handleApplyLeave = async (e) => {
     e.preventDefault();
     setSavingLeave(true);
@@ -474,23 +515,45 @@ export default function App() {
   const handleSaveProfile = async (e) => {
     e.preventDefault();
     setSavingProfile(true);
+    setProfileNotice("");
     try {
-      let updated;
+      let res;
       if (avatarUpload) {
         const fd = new FormData();
         fd.append("phone", profileForm.phone);
+        fd.append("alternate_phone", profileForm.alternate_phone);
         fd.append("address", profileForm.address);
+        fd.append("permanent_address", profileForm.permanent_address);
         fd.append("emergency_contact", profileForm.emergency_contact);
         fd.append("blood_group", profileForm.blood_group);
+        if (profileForm.reason) fd.append("reason", profileForm.reason);
         fd.append("avatar", avatarUpload);
-        updated = await updateMyProfile(token, fd);
+        res = await updateMyProfile(token, fd);
         setAvatarUpload(null);
       } else {
-        updated = await updateMyProfile(token, profileForm);
+        res = await updateMyProfile(token, profileForm);
       }
-      setWorkspace((prev) => ({ ...prev, profile: updated }));
-      localStorage.setItem(PROFILE_HINT_KEY, JSON.stringify(updated));
-      alert("Employee profile updated.");
+      const nextProfile = res.profile || profile;
+      setWorkspace((prev) => ({
+        ...prev,
+        profile: nextProfile,
+        pending_profile_requests: res.profile_request
+          ? [
+              res.profile_request,
+              ...(prev.pending_profile_requests || []).filter(
+                (r) => r.id !== res.profile_request.id
+              ),
+            ]
+          : prev.pending_profile_requests,
+      }));
+      if (nextProfile) {
+        localStorage.setItem(PROFILE_HINT_KEY, JSON.stringify(nextProfile));
+      }
+      const noticeMsg =
+        res.detail ||
+        "Profile & photo change request submitted to Assigned HR for approval.";
+      setProfileNotice(noticeMsg);
+      setProfileForm((prev) => ({ ...prev, reason: "" }));
     } catch (err) {
       alert(err.message);
     } finally {
@@ -498,95 +561,129 @@ export default function App() {
     }
   };
 
-  // Strict Role-Based Navigation Menus (Employee, Manager, HR, Admin)
-  const navGroups =
-    effectiveRole === "admin"
-      ? [
-          {
-            heading: "Admin Control",
-            items: [
-              { id: "dashboard", label: "Admin Overview", icon: LayoutDashboard },
-              { id: "hr_admin_accounts", label: "Manager / HR / Admin", icon: Shield },
-              { id: "hr_onboarding", label: "Employee Onboarding", icon: UserPlus },
-              { id: "hr_staff", label: "Staff Directory", icon: Users },
-              { id: "hr_leaves", label: "Leave Approvals", icon: CalendarDays },
-              { id: "hr_attendance", label: "Attendance & Holidays", icon: Clock },
-              { id: "hr_att_requests", label: "Attendance Requests", icon: UserCheck },
-              { id: "hr_payouts", label: "Salary Payouts", icon: IndianRupee },
-              { id: "manager_team", label: "Team Reviews", icon: Users },
-            ],
-          },
-          {
-            heading: "My Identity",
-            items: [
-              { id: "id_card", label: "Virtual ID Card", icon: CreditCard },
-              { id: "attendance", label: "My Attendance", icon: Clock },
-              { id: "profile", label: "My Profile", icon: User },
-            ],
-          },
-        ]
-      : effectiveRole === "hr"
-      ? [
-          {
-            heading: "HR Operations",
-            items: [
-              { id: "dashboard", label: "HR Dashboard", icon: LayoutDashboard },
-              { id: "hr_onboarding", label: "Employee Onboarding", icon: UserPlus },
-              { id: "hr_staff", label: "Staff Directory", icon: Users },
-              { id: "hr_leaves", label: "Leave Approvals", icon: CalendarDays },
-              { id: "hr_attendance", label: "Attendance & Holidays", icon: Clock },
-              { id: "hr_att_requests", label: "Attendance Requests", icon: UserCheck },
-              { id: "hr_payouts", label: "Salary Payouts", icon: IndianRupee },
-              { id: "manager_team", label: "Manager View", icon: Users },
-            ],
-          },
-          {
-            heading: "My Self-Service",
-            items: [
-              { id: "id_card", label: "Virtual ID Card", icon: CreditCard },
-              { id: "attendance", label: "My Attendance", icon: Clock },
-              { id: "work_logs", label: "Work Logs", icon: ClipboardList },
-              { id: "leaves", label: "My Leaves", icon: CalendarDays },
-              { id: "payouts", label: "My Payslips", icon: IndianRupee },
-              { id: "profile", label: "My Profile", icon: User },
-            ],
-          },
-        ]
-      : effectiveRole === "manager"
-      ? [
-          {
-            heading: "Manager Desk",
-            items: [
-              { id: "dashboard", label: "Manager Dashboard", icon: LayoutDashboard },
-              { id: "manager_team", label: "Team & Leave Reviews", icon: Users },
-            ],
-          },
-          {
-            heading: "My Workspace",
-            items: [
-              { id: "id_card", label: "Virtual ID Card", icon: CreditCard },
-              { id: "attendance", label: "Attendance Calendar", icon: Clock },
-              { id: "work_logs", label: "Work Logs", icon: ClipboardList },
-              { id: "leaves", label: "My Leaves", icon: CalendarDays },
-              { id: "payouts", label: "Payouts & Payslips", icon: IndianRupee },
-              { id: "profile", label: "My Profile", icon: User },
-            ],
-          },
-        ]
-      : [
-          {
-            heading: "Employee Workspace",
-            items: [
-              { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-              { id: "id_card", label: "Virtual ID Card", icon: CreditCard },
-              { id: "attendance", label: "Attendance Calendar", icon: Clock },
-              { id: "work_logs", label: "Work Logs", icon: ClipboardList },
-              { id: "leaves", label: "Leaves", icon: CalendarDays },
-              { id: "payouts", label: "Payouts & Payslips", icon: IndianRupee },
-              { id: "profile", label: "My Profile", icon: User },
-            ],
-          },
-        ];
+  const unreadBadge = workspace?.unread_notifications_count || 0;
+  // Pure Role-Based Navigation Menus (Employee, TL/Manager/DeptHead, HR 3-Tier, Executive/Admin)
+  const navGroups = isHighLevel
+    ? [
+        {
+          heading: effectiveRole === "admin" ? "Super Admin Command" : "Executive Leadership",
+          items: [
+            { id: "dashboard", label: effectiveRole === "admin" ? "Admin Overview" : "Executive Overview", icon: LayoutDashboard },
+            { id: "hr_staff", label: "Employees & Promotions", icon: Award },
+            { id: "hr_tickets", label: "Ticket Queue", icon: LifeBuoy },
+            { id: "hr_onboarding", label: "Onboard Staff", icon: UserPlus },
+            ...(profile?.is_superuser
+              ? [{ id: "hr_admin_accounts", label: "C-Suite / HR / Admin", icon: Shield }]
+              : []),
+            { id: "hr_leaves", label: "Leave Approvals", icon: CalendarDays },
+            { id: "hr_attendance", label: "Org Attendance & OT", icon: Clock },
+            { id: "hr_att_requests", label: "Attendance Requests", icon: UserCheck },
+            { id: "hr_payouts", label: "Payroll & Payouts", icon: IndianRupee },
+            { id: "manager_team", label: "Department & Teams", icon: Users },
+            { id: "work_logs", label: "Work Assignments & Logs", icon: ClipboardList },
+            { id: "inbox", label: unreadBadge ? `Notifications (${unreadBadge})` : "Notifications & Mails", icon: Inbox },
+          ],
+        },
+        {
+          heading: "My Identity",
+          items: [
+            { id: "id_card", label: "Virtual ID Card", icon: CreditCard },
+            { id: "profile", label: "My Profile", icon: User },
+          ],
+        },
+      ]
+    : effectiveRole === "hr"
+    ? [
+        {
+          heading:
+            profile?.hr_tier === "hr_supervisor"
+              ? "HR Supervisor (Top Rank)"
+              : profile?.hr_tier === "hr_manager"
+              ? "HR Manager (Team)"
+              : "HR Executive (Assigned)",
+          items: [
+            { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+            { id: "hr_tickets", label: "HR Ticket Desk", icon: LifeBuoy },
+            { id: "hr_onboarding", label: "Employee Onboarding", icon: UserPlus },
+            { id: "hr_staff", label: "Assigned Staff", icon: Users },
+            { id: "hr_leaves", label: "Leave Approvals", icon: CalendarDays },
+            { id: "hr_attendance", label: "Attendance & OT", icon: Clock },
+            { id: "hr_att_requests", label: "Att Requests", icon: UserCheck },
+            { id: "hr_payouts", label: "Salary Payouts", icon: IndianRupee },
+            { id: "manager_team", label: "Lead Reviews", icon: Users },
+          ],
+        },
+        {
+          heading: "My Self-Service",
+          items: [
+            { id: "attendance", label: "My Attendance", icon: Clock },
+            { id: "tickets", label: "My Tickets", icon: LifeBuoy },
+            { id: "inbox", label: unreadBadge ? `Notifications (${unreadBadge})` : "Notifications & Mails", icon: Inbox },
+            {
+              id: "work_logs",
+              label: workspace?.stats?.assigned_works_pending
+                ? `Work Logs (${workspace.stats.assigned_works_pending})`
+                : "Work Logs & Tasks",
+              icon: ClipboardList,
+            },
+            { id: "leaves", label: "My Leaves", icon: CalendarDays },
+            { id: "payouts", label: "Payslips", icon: IndianRupee },
+            { id: "id_card", label: "Virtual ID Card", icon: CreditCard },
+            { id: "profile", label: "My Profile", icon: User },
+          ],
+        },
+      ]
+    : effectiveRole === "manager"
+    ? [
+        {
+          heading: `${profile?.position_label || "Lead"} Desk`,
+          items: [
+            { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+            { id: "manager_team", label: "My Team & Tickets", icon: Users },
+          ],
+        },
+        {
+          heading: "My Workspace",
+          items: [
+            { id: "attendance", label: "Attendance & Calendar", icon: Clock },
+            { id: "tickets", label: "Ticket Request", icon: LifeBuoy },
+            { id: "inbox", label: unreadBadge ? `Notifications (${unreadBadge})` : "Notifications & Mails", icon: Inbox },
+            {
+              id: "work_logs",
+              label: workspace?.stats?.assigned_works_pending
+                ? `Work Logs (${workspace.stats.assigned_works_pending})`
+                : "Work Logs & Tasks",
+              icon: ClipboardList,
+            },
+            { id: "leaves", label: "Leaves", icon: CalendarDays },
+            { id: "payouts", label: "Payouts & Payslips", icon: IndianRupee },
+            { id: "id_card", label: "Virtual ID Card", icon: CreditCard },
+            { id: "profile", label: "My Profile", icon: User },
+          ],
+        },
+      ]
+    : [
+        {
+          heading: "Employee Workspace",
+          items: [
+            { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+            { id: "attendance", label: "Attendance & Calendar", icon: Clock },
+            { id: "tickets", label: "Ticket Request", icon: LifeBuoy },
+            { id: "inbox", label: unreadBadge ? `Notifications (${unreadBadge})` : "Notifications & Mails", icon: Inbox },
+            {
+              id: "work_logs",
+              label: workspace?.stats?.assigned_works_pending
+                ? `Work Logs (${workspace.stats.assigned_works_pending})`
+                : "Work Logs & Tasks",
+              icon: ClipboardList,
+            },
+            { id: "leaves", label: "Leaves", icon: CalendarDays },
+            { id: "payouts", label: "Payouts & Payslips", icon: IndianRupee },
+            { id: "id_card", label: "Virtual ID Card", icon: CreditCard },
+            { id: "profile", label: "My Profile", icon: User },
+          ],
+        },
+      ];
 
   const allNavItems = navGroups.flatMap((g) => g.items);
   const requestedTab = PATH_TO_TAB[normalizedPath];
@@ -602,6 +699,7 @@ export default function App() {
     hr_admin_accounts: "admin_accounts",
     hr_onboarding: "onboarding",
     hr_staff: "staff",
+    hr_tickets: "tickets",
     hr_leaves: "leaves",
     hr_attendance: "attendance",
     hr_att_requests: "att_requests",
@@ -616,42 +714,64 @@ export default function App() {
           onClick={() => setMobileMenuOpen(false)}
         />
       )}
-      {/* Pinned Left Sidebar */}
+      {/* Pinned & Collapsible Left Sidebar (Full or Half-Width Icon Rail) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-64 h-full bg-slate-900 text-slate-100 flex flex-col justify-between transition-transform lg:static lg:translate-x-0 shrink-0 ${
-          mobileMenuOpen ? "translate-x-0" : "-translate-x-full"
-        }`}
+        className={`fixed inset-y-0 left-0 z-40 h-full bg-slate-900 text-slate-100 flex flex-col justify-between transition-all duration-200 lg:static lg:translate-x-0 shrink-0 ${
+          sidebarCollapsed ? "w-64 lg:w-20" : "w-64"
+        } ${mobileMenuOpen ? "translate-x-0" : "-translate-x-full"}`}
       >
-        <div className="flex-1 min-h-0 overflow-y-auto">
-          <div className="h-16 px-5 border-b border-slate-800 flex items-center justify-between sticky top-0 bg-slate-900 z-10">
-            <div className="flex items-center gap-2.5">
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+          <div
+            className={`h-16 border-b border-slate-800 flex items-center sticky top-0 bg-slate-900 z-10 ${
+              sidebarCollapsed ? "px-3 lg:justify-center justify-between" : "px-4 justify-between"
+            }`}
+          >
+            <div className={`flex items-center gap-2.5 ${sidebarCollapsed ? "lg:hidden" : ""}`}>
               <img
                 src="/logo.png"
                 alt="GramBasket"
-                className="h-8 w-8 rounded-lg bg-white p-0.5 object-contain"
+                className="h-8 w-8 rounded-lg bg-white p-0.5 object-contain shrink-0"
               />
-              <div>
-                <div className="text-sm font-extrabold leading-none">GramBasket</div>
-                <div className="text-[10px] text-indigo-300 font-semibold mt-0.5 uppercase">
-                  {effectiveRole} Portal
+              <div className="min-w-0">
+                <div className="text-sm font-extrabold leading-none truncate">GramBasket</div>
+                <div className="text-[10px] text-indigo-300 font-semibold mt-0.5 uppercase truncate">
+                  {profile?.position_label || effectiveRole}
                 </div>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(false)}
-              className="lg:hidden p-1.5 rounded-lg hover:bg-slate-800"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={toggleSidebarCollapsed}
+                title={sidebarCollapsed ? "Expand Sidebar" : "Collapse Sidebar to Half"}
+                className="hidden lg:inline-flex p-1.5 rounded-lg text-slate-300 hover:bg-slate-800 hover:text-white transition"
+              >
+                {sidebarCollapsed ? (
+                  <PanelLeftOpen className="w-4 h-4" />
+                ) : (
+                  <PanelLeftClose className="w-4 h-4" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                className="lg:hidden p-1.5 rounded-lg hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
-          <div className="p-3 space-y-4">
+          <div className="p-2.5 space-y-4">
             {navGroups.map((group) => (
               <div key={group.heading} className="space-y-1">
-                <div className="px-3 text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-                  {group.heading}
-                </div>
+                {!sidebarCollapsed ? (
+                  <div className="px-3 text-[10px] font-extrabold uppercase tracking-wider text-slate-400 truncate">
+                    {group.heading}
+                  </div>
+                ) : (
+                  <div className="hidden lg:block border-t border-slate-800 my-1.5" />
+                )}
                 {group.items.map((item) => {
                   const Icon = item.icon;
                   const active = resolvedTab === item.id;
@@ -660,15 +780,22 @@ export default function App() {
                     <Link
                       key={item.id}
                       to={targetPath}
+                      title={item.label}
                       onClick={() => setMobileMenuOpen(false)}
-                      className={`w-full px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2.5 transition ${
+                      className={`w-full py-2.5 rounded-xl text-xs font-bold flex items-center transition ${
+                        sidebarCollapsed
+                          ? "px-3.5 lg:px-0 lg:justify-center gap-2.5 lg:gap-0"
+                          : "px-3.5 gap-2.5"
+                      } ${
                         active
                           ? "bg-brand-600 text-white shadow-sm"
                           : "text-slate-300 hover:bg-slate-800 hover:text-white"
                       }`}
                     >
                       <Icon className="w-4 h-4 shrink-0" />
-                      <span>{item.label}</span>
+                      <span className={sidebarCollapsed ? "lg:hidden truncate" : "truncate"}>
+                        {item.label}
+                      </span>
                     </Link>
                   );
                 })}
@@ -677,8 +804,12 @@ export default function App() {
           </div>
         </div>
 
-        <div className="p-4 border-t border-slate-800 space-y-3 shrink-0">
-          <div className="bg-slate-800/80 rounded-xl p-3 flex items-center gap-2.5">
+        <div className="p-3 border-t border-slate-800 space-y-2.5 shrink-0">
+          <div
+            className={`bg-slate-800/80 rounded-xl p-2.5 flex items-center gap-2.5 ${
+              sidebarCollapsed ? "lg:justify-center" : ""
+            }`}
+          >
             {profile?.avatar_url ? (
               <img
                 src={profile.avatar_url}
@@ -690,22 +821,24 @@ export default function App() {
                 {(profile?.full_name || "GB").slice(0, 2).toUpperCase()}
               </div>
             )}
-            <div className="min-w-0">
+            <div className={`min-w-0 ${sidebarCollapsed ? "lg:hidden" : ""}`}>
               <div className="text-xs font-bold truncate">{profile?.full_name}</div>
               <div className="text-[11px] text-indigo-300 font-mono truncate">
                 {profile?.employee_code}
               </div>
               <div className="text-[10px] uppercase text-slate-400 truncate">
-                {effectiveRole} • {profile?.department}
+                {profile?.position_label || effectiveRole}
               </div>
             </div>
           </div>
           <button
             type="button"
+            title="Logout"
             onClick={handleLogout}
-            className="w-full px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-rose-600/90 text-xs font-bold flex items-center justify-center gap-2 transition"
+            className="w-full px-3 py-2 rounded-xl bg-slate-800 hover:bg-rose-600/90 text-xs font-bold flex items-center justify-center gap-2 transition"
           >
-            <LogOut className="w-4 h-4" /> Logout
+            <LogOut className="w-4 h-4 shrink-0" />
+            <span className={sidebarCollapsed ? "lg:hidden" : ""}>Logout</span>
           </button>
         </div>
       </aside>
@@ -746,150 +879,107 @@ export default function App() {
         <main className="flex-1 min-h-0 overflow-y-auto">
           <div className="min-h-full flex flex-col justify-between">
             <div className="w-full p-3 sm:p-5 space-y-5">
-            {resolvedTab === "dashboard" && (
+            {resolvedTab === "dashboard" && isHighLevel && (
               <div className="space-y-6">
-                {/* Attendance & Role Greeting Banner */}
-                <div className="bg-gradient-to-r from-brand-700 to-indigo-600 text-white rounded-2xl p-6 shadow-card flex flex-col md:flex-row md:items-center justify-between gap-4">
+                {/* Executive / Super Admin Command Banner (Attendance Exempt) */}
+                <div className="bg-gradient-to-r from-slate-900 via-brand-800 to-indigo-700 text-white rounded-2xl p-6 shadow-card flex flex-col md:flex-row md:items-center justify-between gap-4">
                   <div>
-                    <div className="text-xs font-bold uppercase tracking-wider text-indigo-200">
-                      Welcome back, {profile?.full_name} ({effectiveRole.toUpperCase()})
+                    <div className="text-xs font-bold uppercase tracking-wider text-indigo-200 flex items-center gap-1.5">
+                      <Crown className="w-3.5 h-3.5 text-amber-300" />
+                      {profile?.position_label || profile?.designation} • {profile?.department}
                     </div>
                     <h2 className="text-2xl font-extrabold mt-1">
-                      {!todayAtt?.check_in_at
-                        ? "Start Your Workday"
-                        : todayAtt?.check_out_at
-                        ? `Shift Completed (${todayAtt.hours_worked} hrs)`
-                        : "You Are Currently Clocked In"}
+                      Welcome, {profile?.full_name}
                     </h2>
                     <p className="text-xs text-indigo-100 mt-1">
-                      {todayAtt?.check_in_at
-                        ? `Checked in at ${new Date(todayAtt.check_in_at).toLocaleTimeString()} (${todayAtt.status.toUpperCase()})`
-                        : `${profile?.shift_label || "General Day Shift"} • ${profile?.work_mode_label || "On-Site"}`}
+                      {profile?.is_superuser
+                        ? "Super Admin Authority: Full organizational control, C-Suite & HR account management, employee details & promotions."
+                        : "Executive Leadership Command: Organization-wide staff visibility, department insights, rank promotions & approvals."}
                     </p>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    {!todayAtt?.check_in_at && (
-                      <>
-                        <select
-                          value={attMode}
-                          onChange={(e) => setAttMode(e.target.value)}
-                          className="px-3 py-2 rounded-xl bg-white/15 border border-white/25 text-white text-xs font-bold [&>option]:text-slate-900"
-                        >
-                          <option value="present">Office / Onsite</option>
-                          <option value="wfh">Work From Home</option>
-                          <option value="half_day">Half Day</option>
-                        </select>
-                        <button
-                          type="button"
-                          disabled={punching}
-                          onClick={() => handleAttendanceAction("check_in")}
-                          className="px-5 py-2.5 rounded-xl bg-white text-brand-700 font-extrabold text-xs shadow-sm hover:bg-indigo-50"
-                        >
-                          {punching ? "Recording..." : "Clock In Now"}
-                        </button>
-                      </>
-                    )}
-                    {todayAtt?.check_in_at && !todayAtt?.check_out_at && (
-                      <>
-                        {todayAtt.is_on_break ? (
-                          <button
-                            type="button"
-                            disabled={punching}
-                            onClick={() => handleAttendanceAction("break_end")}
-                            className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs shadow-sm inline-flex items-center gap-1.5"
-                          >
-                            <Play className="w-3.5 h-3.5" /> Resume Work
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={punching}
-                            onClick={() => handleAttendanceAction("break_start")}
-                            className="px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 text-white font-extrabold text-xs inline-flex items-center gap-1.5"
-                          >
-                            <Coffee className="w-3.5 h-3.5" /> Take Break
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          disabled={punching}
-                          onClick={() => handleAttendanceAction("check_out")}
-                          className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-white font-extrabold text-xs shadow-sm"
-                        >
-                          {punching ? "Closing..." : "Clock Out"}
-                        </button>
-                      </>
-                    )}
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <span className="px-3.5 py-2 rounded-xl bg-white/15 border border-white/25 text-xs font-extrabold inline-flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300" />
+                      No Attendance Required (Leadership Exempt)
+                    </span>
                   </div>
                 </div>
 
-                {/* Role Shortcuts for HR / Admin */}
-                {(effectiveRole === "hr" || effectiveRole === "admin") && (
-                  <div className="grid sm:grid-cols-3 gap-3.5">
-                    <button
-                      type="button"
-                      onClick={() => navigateToTab("hr_onboarding")}
-                      className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-brand-400 shadow-card text-left transition"
-                    >
-                      <div className="text-xs font-extrabold text-brand-700 flex items-center gap-1.5">
-                        <UserPlus className="w-4 h-4" /> Onboard New Employee
-                      </div>
-                      <p className="text-[11px] text-slate-500 mt-1">
-                        Generate GBT1xxx / GBT2xxx ID & auto-send onboarding credentials.
-                      </p>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => navigateToTab("hr_leaves")}
-                      className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-brand-400 shadow-card text-left transition"
-                    >
-                      <div className="text-xs font-extrabold text-amber-700 flex items-center gap-1.5">
-                        <CalendarDays className="w-4 h-4" /> Review Leave Queue
-                      </div>
-                      <p className="text-[11px] text-slate-500 mt-1">
-                        Approve or reject pending employee leave requests.
-                      </p>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => navigateToTab(effectiveRole === "admin" ? "hr_admin_accounts" : "hr_payouts")}
-                      className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-brand-400 shadow-card text-left transition"
-                    >
-                      <div className="text-xs font-extrabold text-emerald-700 flex items-center gap-1.5">
-                        {effectiveRole === "admin" ? <Shield className="w-4 h-4" /> : <IndianRupee className="w-4 h-4" />}
-                        {effectiveRole === "admin" ? "Manage HR & Admin Logins" : "Release Salary Payouts"}
-                      </div>
-                      <p className="text-[11px] text-slate-500 mt-1">
-                        {effectiveRole === "admin"
-                          ? "Provision authorized HR Managers and System Admins."
-                          : "Process monthly payslips and UTR disbursements."}
-                      </p>
-                    </button>
-                  </div>
-                )}
+                {/* High-Level Command Shortcuts */}
+                <div className="grid sm:grid-cols-3 gap-3.5">
+                  <button
+                    type="button"
+                    onClick={() => navigateToTab("hr_staff")}
+                    className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-brand-400 shadow-card text-left transition"
+                  >
+                    <div className="text-xs font-extrabold text-indigo-700 flex items-center gap-1.5">
+                      <Award className="w-4 h-4" /> All Employees &amp; Promotions
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      View complete staff details, salaries, MFA status &amp; promote employee ranks.
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigateToTab("hr_onboarding")}
+                    className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-brand-400 shadow-card text-left transition"
+                  >
+                    <div className="text-xs font-extrabold text-brand-700 flex items-center gap-1.5">
+                      <UserPlus className="w-4 h-4" /> Onboard New Team Member
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Provision GBT IDs across TL, Deputy Manager, Manager &amp; Dept Head positions.
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      navigateToTab(profile?.is_superuser ? "hr_admin_accounts" : "hr_payouts")
+                    }
+                    className="p-4 rounded-2xl bg-white border border-slate-200 hover:border-brand-400 shadow-card text-left transition"
+                  >
+                    <div className="text-xs font-extrabold text-emerald-700 flex items-center gap-1.5">
+                      {profile?.is_superuser ? (
+                        <Shield className="w-4 h-4" />
+                      ) : (
+                        <IndianRupee className="w-4 h-4" />
+                      )}
+                      {profile?.is_superuser
+                        ? "Manage C-Suite / HR / Admin"
+                        : "Payroll & Salary Payouts"}
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      {profile?.is_superuser
+                        ? "Super Admin exclusive: add or update CEO, Founder, CFO, COO & HR accounts."
+                        : "Inspect monthly payroll disbursements and organization salary totals."}
+                    </p>
+                  </button>
+                </div>
 
-                {/* Stats */}
+                {/* Organization KPIs */}
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                   {[
                     {
-                      label: "Present Days (30d)",
-                      value: workspace?.stats?.present_days_30d ?? 0,
+                      label: "Active Employees",
+                      value: execSummary?.active_staff ?? 0,
+                      color: "text-brand-700",
+                    },
+                    {
+                      label: "Clocked In Today",
+                      value: execSummary?.clocked_in_today ?? 0,
                       color: "text-emerald-600",
                     },
                     {
-                      label: "Completed Tasks",
-                      value: workspace?.stats?.completed_tasks ?? 0,
-                      color: "text-brand-600",
-                    },
-                    {
-                      label: "Pending Leaves",
-                      value: workspace?.stats?.pending_leaves ?? 0,
+                      label: "Pending Leaves / Att",
+                      value:
+                        (execSummary?.pending_leaves ?? 0) +
+                        (execSummary?.pending_attendance_requests ?? 0),
                       color: "text-amber-600",
                     },
                     {
-                      label: "Released Payouts",
-                      value: workspace?.stats?.total_payouts ?? 0,
+                      label: "Monthly Payroll Pool",
+                      value: `₹${Number(execSummary?.monthly_payroll_commitment || 0).toLocaleString("en-IN")}`,
                       color: "text-slate-900",
                     },
                   ].map((s) => (
@@ -898,84 +988,324 @@ export default function App() {
                       className="bg-white rounded-2xl border border-slate-200 p-5 shadow-card"
                     >
                       <div className="text-xs font-semibold text-slate-500">{s.label}</div>
-                      <div className={`text-3xl font-extrabold mt-1 ${s.color}`}>{s.value}</div>
+                      <div className={`text-2xl sm:text-3xl font-extrabold mt-1 ${s.color}`}>
+                        {s.value}
+                      </div>
                     </div>
                   ))}
                 </div>
 
-                {/* Recent Self-Service Cards */}
+                {/* Department Breakdown & Rank Distribution */}
                 <div className="grid lg:grid-cols-2 gap-5">
                   <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-card space-y-3">
                     <div className="flex items-center justify-between">
-                      <h3 className="text-sm font-extrabold text-slate-900">Recent Work Logs</h3>
+                      <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                        <Building2 className="w-4 h-4 text-brand-600" /> Department Headcount &amp; Payroll
+                      </h3>
                       <button
                         type="button"
-                        onClick={() => navigateToTab("work_logs")}
+                        onClick={() => navigateToTab("hr_staff")}
                         className="text-xs font-bold text-brand-600"
                       >
-                        View All
+                        Directory
                       </button>
                     </div>
-                    {(workspace?.work_logs || []).slice(0, 4).map((w) => (
+                    {(execSummary?.departments || []).map((d) => (
                       <div
-                        key={w.id}
+                        key={d.department}
                         className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-xs"
                       >
                         <div>
-                          <div className="font-bold text-slate-800">{w.title}</div>
+                          <div className="font-bold text-slate-800">{d.department}</div>
                           <div className="text-[11px] text-slate-500">
-                            {w.date} • {w.hours_spent} hrs
+                            {d.count} active member{d.count === 1 ? "" : "s"}
                           </div>
                         </div>
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                            w.status === "completed"
-                              ? "bg-emerald-50 text-emerald-700"
-                              : "bg-indigo-50 text-indigo-700"
-                          }`}
-                        >
-                          {w.status}
-                        </span>
+                        <div className="font-extrabold text-emerald-700">
+                          ₹{Number(d.payroll || 0).toLocaleString("en-IN")} / mo
+                        </div>
                       </div>
                     ))}
-                    {(workspace?.work_logs || []).length === 0 && (
-                      <p className="text-xs text-slate-400">No work logs added yet.</p>
+                    {(execSummary?.departments || []).length === 0 && (
+                      <p className="text-xs text-slate-400">No departments found.</p>
                     )}
                   </div>
 
                   <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-card space-y-3">
                     <div className="flex items-center justify-between">
-                      <h3 className="text-sm font-extrabold text-slate-900">Latest Salary Payouts</h3>
+                      <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                        <Award className="w-4 h-4 text-indigo-600" /> Workforce Position Breakdown
+                      </h3>
+                      <span className="text-[11px] font-bold text-slate-400">
+                        MFA Enrolled: {execSummary?.mfa_enrolled_staff ?? 0}/{execSummary?.active_staff ?? 0}
+                      </span>
+                    </div>
+                    <div className="grid sm:grid-cols-2 gap-2.5">
+                      {(execSummary?.ranks || []).map((r) => (
+                        <div
+                          key={r.position}
+                          className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-xs"
+                        >
+                          <span className="font-bold text-slate-800 truncate">{r.position_label}</span>
+                          <span className="px-2 py-0.5 rounded-full bg-white border border-slate-200 font-extrabold text-brand-700">
+                            {r.count}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {resolvedTab === "dashboard" && !isHighLevel && (
+              <div className="space-y-5">
+                {/* Shift Check-In / Out & Time Rules Banner */}
+                <div className="bg-gradient-to-r from-brand-700 to-indigo-600 text-white rounded-2xl p-6 shadow-card flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-indigo-200">
+                      <span>
+                        {profile?.position_label || effectiveRole} • {profile?.department}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-white/15 text-white border border-white/25">
+                        {shiftWindow?.shift_label || profile?.shift_label || "Regular Shift (9:00 AM – 5:00 PM)"}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-400/20 text-emerald-100 border border-emerald-300/30">
+                        HR Work Mode: {shiftWindow?.assigned_work_mode_label || profile?.work_mode_label || "On-Site"}
+                      </span>
+                    </div>
+                    <h2 className="text-2xl font-extrabold mt-1">
+                      Welcome, {profile?.full_name}
+                    </h2>
+                    <p className="text-xs text-indigo-100 mt-1">
+                      {todayAtt?.check_in_at && !todayAtt?.check_out_at
+                        ? `Clocked in at ${new Date(todayAtt.check_in_at).toLocaleTimeString()}${
+                            todayAtt?.is_late_checkin && !todayAtt?.late_regularized_by_hr
+                              ? " • LATE CHECK-IN (Capped at Half Day unless HR approves Full Day)"
+                              : ""
+                          }`
+                        : todayAtt?.check_out_at
+                        ? `Shift Completed: ${todayAtt.status_label || todayAtt.status} (${todayAtt.hours_worked} hrs worked • Cannot re-check-in today)`
+                        : shiftWindow?.shift_ended
+                        ? "Your shift window has ended for today — attendance remains Absent."
+                        : shiftWindow?.before_open
+                        ? `Check-in opens 10 mins prior at ${
+                            shiftWindow?.early_open_at
+                              ? new Date(shiftWindow.early_open_at).toLocaleTimeString([], {
+                                  hour: "2-digit",
+                                  minute: "2-digit",
+                                })
+                              : "shift start"
+                          }.`
+                        : "Opens 10m early • >=1m late = Half Day (HR approval for Full Day) • 8h Full Day | 5h Half Day | <3h Absent"}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {isMobileDevice ? (
+                      <div className="px-3.5 py-2.5 rounded-xl bg-rose-950/50 border border-rose-300/40 text-rose-100 text-xs font-bold inline-flex items-center gap-2 max-w-xs">
+                        <Monitor className="w-4 h-4 shrink-0 text-rose-300" />
+                        <span>
+                          Desktop / PC Required: Check-In &amp; Check-Out are blocked on mobile devices.
+                        </span>
+                      </div>
+                    ) : (
+                      <>
+                        {!todayAtt?.check_in_at && !shiftWindow?.shift_ended && (
+                          <button
+                            type="button"
+                            disabled={punching || shiftWindow?.before_open}
+                            onClick={() => handleAttendanceAction("check_in")}
+                            className="px-5 py-2.5 rounded-xl bg-white text-brand-700 font-extrabold text-xs shadow-sm hover:bg-indigo-50 disabled:opacity-50"
+                          >
+                            {punching
+                              ? "Recording..."
+                              : shiftWindow?.before_open
+                              ? "Opens 10m Before Shift"
+                              : "Check In Now (PC)"}
+                          </button>
+                        )}
+                        {!todayAtt?.check_in_at && shiftWindow?.shift_ended && (
+                          <span className="px-3.5 py-2 rounded-xl bg-rose-500/20 border border-rose-300/40 text-rose-100 text-xs font-bold inline-flex items-center gap-1.5">
+                            <Lock className="w-3.5 h-3.5" /> Shift Ended — Absent
+                          </span>
+                        )}
+                        {todayAtt?.check_in_at && !todayAtt?.check_out_at && (
+                          <>
+                            {todayAtt.is_on_break ? (
+                              <button
+                                type="button"
+                                disabled={punching}
+                                onClick={() => handleAttendanceAction("break_end")}
+                                className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs shadow-sm inline-flex items-center gap-1.5"
+                              >
+                                <Play className="w-3.5 h-3.5" /> Resume Work
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={punching}
+                                onClick={() => handleAttendanceAction("break_start")}
+                                className="px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 text-white font-extrabold text-xs inline-flex items-center gap-1.5"
+                              >
+                                <Coffee className="w-3.5 h-3.5" /> Take Break
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={punching}
+                              onClick={() => handleAttendanceAction("check_out")}
+                              className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-white font-extrabold text-xs shadow-sm"
+                            >
+                              {punching ? "Closing..." : "Check Out Anytime"}
+                            </button>
+                          </>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* Important Quick Links */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                  {[
+                    { tab: "attendance", label: "Attendance & Cal", icon: Clock, cls: "text-emerald-700 bg-emerald-50 border-emerald-200" },
+                    { tab: "tickets", label: "Raise Ticket", icon: LifeBuoy, cls: "text-indigo-700 bg-indigo-50 border-indigo-200" },
+                    { tab: "inbox", label: `Mails & Alerts${unreadBadge ? ` (${unreadBadge})` : ""}`, icon: Bell, cls: "text-amber-700 bg-amber-50 border-amber-200" },
+                    { tab: "leaves", label: "Apply Leave", icon: CalendarDays, cls: "text-purple-700 bg-purple-50 border-purple-200" },
+                    { tab: "payouts", label: "Payslips", icon: IndianRupee, cls: "text-brand-700 bg-brand-50 border-brand-200" },
+                    { tab: "id_card", label: "Virtual ID Card", icon: CreditCard, cls: "text-slate-700 bg-slate-100 border-slate-200" },
+                  ].map((ql) => {
+                    const QIcon = ql.icon;
+                    return (
+                      <button
+                        key={ql.tab}
+                        type="button"
+                        onClick={() => navigateToTab(ql.tab)}
+                        className={`p-3 rounded-2xl border text-left transition hover:shadow-sm ${ql.cls}`}
+                      >
+                        <QIcon className="w-4 h-4 mb-1.5" />
+                        <div className="text-xs font-extrabold leading-tight">{ql.label}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* KPIs */}
+                <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
+                  {[
+                    { label: "Full Days (Month)", value: workspace?.stats?.present_days_30d ?? 0, color: "text-emerald-600" },
+                    { label: "Half Days", value: workspace?.stats?.half_days_month ?? 0, color: "text-amber-600" },
+                    { label: "Approved OT Hours", value: `${workspace?.stats?.overtime_approved_hours ?? 0}h`, color: "text-brand-700" },
+                    { label: "Open Tickets", value: workspace?.stats?.open_tickets ?? 0, color: "text-indigo-600" },
+                    { label: "Unread Alerts", value: unreadBadge, color: "text-rose-600" },
+                  ].map((k) => (
+                    <div key={k.label} className="bg-white rounded-2xl border border-slate-200 p-4 shadow-card">
+                      <div className="text-[11px] font-semibold text-slate-500">{k.label}</div>
+                      <div className={`text-2xl font-extrabold mt-1 ${k.color}`}>{k.value}</div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Reporting & Assigned HR Chain */}
+                <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-card flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="font-extrabold text-slate-900">Your Assigned Support &amp; Reporting Chain:</div>
+                  <div className="flex flex-wrap gap-2">
+                    <span className="px-3 py-1 rounded-full bg-slate-100 text-slate-700 font-semibold">
+                      TL: <strong>{profile?.assigned_tl_name || "Unassigned"}</strong>
+                    </span>
+                    <span className="px-3 py-1 rounded-full bg-slate-100 text-slate-700 font-semibold">
+                      Deputy Mgr: <strong>{profile?.assigned_deputy_manager_name || "Unassigned"}</strong>
+                    </span>
+                    <span className="px-3 py-1 rounded-full bg-slate-100 text-slate-700 font-semibold">
+                      Manager: <strong>{profile?.manager_name || profile?.reporting_manager || "—"}</strong>
+                    </span>
+                    <span className="px-3 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 font-bold">
+                      Assigned HR: <strong>{profile?.assigned_hr_name || "HR Desk"}</strong>
+                    </span>
+                  </div>
+                </div>
+
+                {/* Recent Tickets & Recent Notifications / Mails */}
+                <div className="grid lg:grid-cols-2 gap-5">
+                  <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-card space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                        <LifeBuoy className="w-4 h-4 text-brand-600" /> Recent Tickets
+                      </h3>
                       <button
                         type="button"
-                        onClick={() => navigateToTab("payouts")}
-                        className="text-xs font-bold text-brand-600"
+                        onClick={() => navigateToTab("tickets")}
+                        className="text-xs font-bold text-brand-600 hover:underline"
                       >
-                        Payslips
+                        Manage Tickets
                       </button>
                     </div>
-                    {(workspace?.payouts || []).slice(0, 4).map((p) => (
+                    {(workspace?.tickets || []).slice(0, 4).map((t) => (
                       <div
-                        key={p.id}
-                        className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-xs"
+                        key={t.id}
+                        className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-xs"
                       >
-                        <div>
-                          <div className="font-bold text-slate-800">Salary • {p.month}</div>
-                          <div className="text-[11px] text-slate-500 font-mono">
-                            {p.payment_reference}
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-900 truncate">
+                            <span className="font-mono text-brand-700">{t.ticket_number}</span> • {t.subject}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            With: {t.current_handler_name || t.assigned_hr_name || "HR Desk"}
                           </div>
                         </div>
-                        <div className="text-right">
-                          <div className="font-extrabold text-emerald-700">₹{p.net_payout}</div>
-                          <div className="text-[10px] uppercase font-bold text-slate-500">
-                            {p.status}
-                          </div>
-                        </div>
+                        <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold uppercase shrink-0">
+                          {t.status}
+                        </span>
                       </div>
                     ))}
-                    {(workspace?.payouts || []).length === 0 && (
-                      <p className="text-xs text-slate-400">No salary payouts recorded yet.</p>
+                    {(workspace?.tickets || []).length === 0 && (
+                      <p className="text-xs text-slate-400">No tickets submitted yet.</p>
                     )}
+                  </div>
+
+                  <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-card space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                        <Mail className="w-4 h-4 text-amber-600" /> Notifications &amp; Official Mails
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => navigateToTab("inbox")}
+                        className="text-xs font-bold text-brand-600 hover:underline"
+                      >
+                        Open Inbox
+                      </button>
+                    </div>
+                    {(workspace?.notifications || []).slice(0, 3).map((n) => (
+                      <div
+                        key={`n-${n.id}`}
+                        className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-900 truncate">{n.title}</span>
+                          {!n.is_read && (
+                            <span className="px-1.5 py-0.5 rounded bg-brand-600 text-white text-[9px] font-extrabold uppercase">
+                              New
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500 truncate mt-0.5">{n.message}</div>
+                      </div>
+                    ))}
+                    {(workspace?.mails || []).slice(0, 2).map((m) => (
+                      <div
+                        key={`m-${m.id}`}
+                        className="p-3 rounded-xl bg-emerald-50/50 border border-emerald-200/70 text-xs"
+                      >
+                        <div className="font-bold text-emerald-950 truncate">Mail: {m.subject}</div>
+                        <div className="text-[11px] text-emerald-800 truncate">{m.body_preview}</div>
+                      </div>
+                    ))}
+                    {(workspace?.notifications || []).length === 0 &&
+                      (workspace?.mails || []).length === 0 && (
+                        <p className="text-xs text-slate-400">No notifications or emails yet.</p>
+                      )}
                   </div>
                 </div>
               </div>
@@ -990,31 +1320,58 @@ export default function App() {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h2 className="text-base font-extrabold text-slate-900">
-                        Today&apos;s Attendance &amp; Break Tracker
+                        Today&apos;s Shift Check-In &amp; Break Tracker
                       </h2>
                       <p className="text-[11px] text-slate-500 mt-0.5">
-                        Auto-classification: &lt;4h = Absent • 4–5h or early checkout = Half Day • Full shift after shift end = Full Day Present.
+                        <strong>{shiftWindow?.shift_label || profile?.shift_label || "Regular Shift (9:00 AM – 5:00 PM)"}</strong> • Opens <strong>10m early</strong> •{" "}
+                        <strong>&ge;1m late</strong> caps at Half Day (needs HR approval for Full Day) •{" "}
+                        <strong>8h+</strong> Full Day • <strong>5h+</strong> Half Day • <strong>&lt;3h</strong> Absent.
                       </p>
                     </div>
-                    {todayAtt?.is_on_break && (
-                      <span className="px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 font-bold">
-                        Currently On Break ({todayAtt.total_break_minutes || 0}m logged)
-                      </span>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {todayAtt?.is_late_checkin && (
+                        <span
+                          className={`px-3 py-1 rounded-full border font-bold ${
+                            todayAtt.late_regularized_by_hr
+                              ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                              : "bg-amber-50 border-amber-200 text-amber-800"
+                          }`}
+                        >
+                          {todayAtt.late_regularized_by_hr
+                            ? "Late Punch Regularized by HR"
+                            : "Late Check-In (Half-Day Cap)"}
+                        </span>
+                      )}
+                      {todayAtt?.is_on_break && (
+                        <span className="px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 font-bold">
+                          Currently On Break ({todayAtt.total_break_minutes || 0}m logged)
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   <div className="grid sm:grid-cols-3 gap-3">
                     <div>
-                      <label className="block font-semibold text-slate-600 mb-1">Work Mode</label>
-                      <select
-                        value={attMode}
-                        onChange={(e) => setAttMode(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
-                      >
-                        <option value="present">Onsite / Office</option>
-                        <option value="wfh">Work From Home</option>
-                        <option value="half_day">Half Day</option>
-                      </select>
+                      <label className="block font-semibold text-slate-600 mb-1">
+                        Assigned Work Mode (HR Controlled)
+                      </label>
+                      <div className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-800 flex items-center justify-between gap-2">
+                        <span>
+                          {shiftWindow?.assigned_work_mode_label || profile?.work_mode_label || "On-Site"}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => navigateToTab("tickets")}
+                          className="text-[10px] text-brand-600 hover:underline font-extrabold"
+                        >
+                          Request WFH
+                        </button>
+                      </div>
+                      {profile?.next_shift && profile?.next_shift_effective_date && (
+                        <div className="text-[10px] text-indigo-700 font-semibold mt-1">
+                          Scheduled shift: {profile.next_shift} from {profile.next_shift_effective_date}
+                        </div>
+                      )}
                     </div>
                     <div className="sm:col-span-2">
                       <label className="block font-semibold text-slate-600 mb-1">Work Summary Note</label>
@@ -1027,98 +1384,79 @@ export default function App() {
                       />
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-3">
-                    {!todayAtt?.check_in_at && (
-                      <button
-                        type="button"
-                        disabled={punching}
-                        onClick={() => handleAttendanceAction("check_in")}
-                        className="px-5 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-bold"
-                      >
-                        Check In Now
-                      </button>
-                    )}
-                    {todayAtt?.check_in_at && !todayAtt?.check_out_at && (
-                      <>
-                        {todayAtt.is_on_break ? (
-                          <button
-                            type="button"
-                            disabled={punching}
-                            onClick={() => handleAttendanceAction("break_end")}
-                            className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold inline-flex items-center gap-1.5"
-                          >
-                            <Play className="w-4 h-4" /> Resume From Break
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={punching}
-                            onClick={() => handleAttendanceAction("break_start")}
-                            className="px-5 py-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-800 hover:bg-amber-100 font-bold inline-flex items-center gap-1.5"
-                          >
-                            <Coffee className="w-4 h-4" /> Take Break
-                          </button>
-                        )}
+
+                  {isMobileDevice ? (
+                    <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 flex items-start gap-3">
+                      <Monitor className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+                      <div>
+                        <div className="font-extrabold text-xs">
+                          Desktop / PC Login Required for Check-In &amp; Check-Out
+                        </div>
+                        <p className="text-[11px] text-rose-700 mt-0.5">
+                          Mobile check-in and check-out are disabled by company security policy. Use your office PC or laptop to punch attendance.
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-3">
+                      {!todayAtt?.check_in_at && !shiftWindow?.shift_ended && (
                         <button
                           type="button"
-                          disabled={punching}
-                          onClick={() => handleAttendanceAction("check_out")}
-                          className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+                          disabled={punching || shiftWindow?.before_open}
+                          onClick={() => handleAttendanceAction("check_in")}
+                          className="px-5 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-bold disabled:opacity-50"
                         >
-                          Check Out Now
+                          {shiftWindow?.before_open ? "Check-In Opens 10m Early" : "Check In Now (PC)"}
                         </button>
-                      </>
-                    )}
-                    {todayAtt?.check_out_at && (
-                      <span className="px-3.5 py-2 rounded-xl bg-slate-100 border border-slate-200 font-bold text-slate-700">
-                        Day Logged: {todayAtt.status_label || todayAtt.status} ({todayAtt.hours_worked} hrs • Break: {todayAtt.total_break_minutes || 0}m)
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {/* Detailed Monthly Breakdown */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-                  {[
-                    {
-                      label: "Full Day (Present)",
-                      val: monthCal?.summary?.full_day_present ?? 0,
-                      cls: "bg-emerald-50 border-emerald-200 text-emerald-800",
-                    },
-                    {
-                      label: "Half Days",
-                      val: monthCal?.summary?.half_day ?? 0,
-                      cls: "bg-amber-50 border-amber-200 text-amber-800",
-                    },
-                    {
-                      label: "Absent",
-                      val: monthCal?.summary?.absent ?? 0,
-                      cls: "bg-rose-50 border-rose-200 text-rose-800",
-                    },
-                    {
-                      label: "Week Off",
-                      val: monthCal?.summary?.week_off ?? 0,
-                      cls: "bg-slate-100 border-slate-200 text-slate-700",
-                    },
-                    {
-                      label: "Holidays",
-                      val: monthCal?.summary?.holidays ?? 0,
-                      cls: "bg-indigo-50 border-indigo-200 text-indigo-800",
-                    },
-                    {
-                      label: "On Leave",
-                      val: monthCal?.summary?.on_leave ?? 0,
-                      cls: "bg-purple-50 border-purple-200 text-purple-800",
-                    },
-                  ].map((b) => (
-                    <div key={b.label} className={`rounded-2xl border p-3.5 ${b.cls}`}>
-                      <div className="text-[11px] font-bold">{b.label}</div>
-                      <div className="text-2xl font-extrabold mt-1">{b.val}</div>
+                      )}
+                      {!todayAtt?.check_in_at && shiftWindow?.shift_ended && (
+                        <span className="px-3.5 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-bold inline-flex items-center gap-1.5">
+                          <AlertTriangle className="w-4 h-4" />
+                          Shift window ended — cannot punch in today (marked Absent).
+                        </span>
+                      )}
+                      {todayAtt?.check_in_at && !todayAtt?.check_out_at && (
+                        <>
+                          {todayAtt.is_on_break ? (
+                            <button
+                              type="button"
+                              disabled={punching}
+                              onClick={() => handleAttendanceAction("break_end")}
+                              className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold inline-flex items-center gap-1.5"
+                            >
+                              <Play className="w-4 h-4" /> Resume From Break
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={punching}
+                              onClick={() => handleAttendanceAction("break_start")}
+                              className="px-5 py-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-800 hover:bg-amber-100 font-bold inline-flex items-center gap-1.5"
+                            >
+                              <Coffee className="w-4 h-4" /> Take Break
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={punching}
+                            onClick={() => handleAttendanceAction("check_out")}
+                            className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+                          >
+                            Check Out Now
+                          </button>
+                        </>
+                      )}
+                      {todayAtt?.check_out_at && (
+                        <span className="px-3.5 py-2 rounded-xl bg-slate-100 border border-slate-200 font-bold text-slate-700 inline-flex items-center gap-1.5">
+                          <Lock className="w-3.5 h-3.5 text-slate-500" />
+                          Day Completed: {todayAtt.status_label || todayAtt.status} ({todayAtt.hours_worked} hrs • Break: {todayAtt.total_break_minutes || 0}m) — Cannot re-check-in today
+                        </span>
+                      )}
                     </div>
-                  ))}
+                  )}
                 </div>
 
-                {/* Compact Monthly Calendar + Request Correction Side-by-Side */}
+                {/* Monthly Calendar (Left) + Detailed Counts/OT & Correction Request (Right) */}
                 <div className="grid lg:grid-cols-12 gap-5 items-start">
                   <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-card space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1189,6 +1527,9 @@ export default function App() {
                             </div>
                             <div className="text-[9px] font-bold truncate w-full leading-none">
                               {shortLabel}
+                              {cell.overtime_approved && cell.overtime_approved_hours > 0
+                                ? ` +${cell.overtime_approved_hours}OT`
+                                : ""}
                             </div>
                           </button>
                         );
@@ -1205,81 +1546,148 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Employee Attendance Correction Request -> HR */}
-                  <form
-                    onSubmit={handleSubmitAttReq}
-                    className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 shadow-card space-y-3"
-                  >
-                    <h3 className="text-sm font-extrabold text-slate-900">
-                      Send Attendance Request to HR
-                    </h3>
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div>
-                        <label className="block font-semibold text-slate-700 mb-1">Date *</label>
-                        <input
-                          type="date"
-                          required
-                          value={attReqForm.date}
-                          onChange={(e) => setAttReqForm({ ...attReqForm, date: e.target.value })}
-                          className="w-full px-3 py-2 rounded-xl border border-slate-300"
-                        />
+                  {/* Side Summary Breakdown + Employee Attendance Correction Request */}
+                  <div className="lg:col-span-5 space-y-4">
+                    <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-card space-y-3">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-sm font-extrabold text-slate-900">
+                          Month Summary ({monthCal?.month || attMonth})
+                        </h3>
+                        <span className="text-[11px] font-bold text-slate-500">
+                          Total Logged: {monthCal?.summary?.total_hours ?? 0}h
+                        </span>
                       </div>
-                      <div>
-                        <label className="block font-semibold text-slate-700 mb-1">Requested Status *</label>
-                        <select
-                          value={attReqForm.requested_status}
-                          onChange={(e) =>
-                            setAttReqForm({ ...attReqForm, requested_status: e.target.value })
-                          }
-                          className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
-                        >
-                          <option value="present">Full Day (Present)</option>
-                          <option value="half_day">Half Day</option>
-                          <option value="wfh">Work From Home</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block font-semibold text-slate-700 mb-1">Check-In Time</label>
-                        <input
-                          type="time"
-                          value={attReqForm.requested_check_in}
-                          onChange={(e) =>
-                            setAttReqForm({ ...attReqForm, requested_check_in: e.target.value })
-                          }
-                          className="w-full px-3 py-2 rounded-xl border border-slate-300"
-                        />
-                      </div>
-                      <div>
-                        <label className="block font-semibold text-slate-700 mb-1">Check-Out Time</label>
-                        <input
-                          type="time"
-                          value={attReqForm.requested_check_out}
-                          onChange={(e) =>
-                            setAttReqForm({ ...attReqForm, requested_check_out: e.target.value })
-                          }
-                          className="w-full px-3 py-2 rounded-xl border border-slate-300"
-                        />
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                        {[
+                          {
+                            label: "Full Days",
+                            val: monthCal?.summary?.full_day_present ?? 0,
+                            cls: "bg-emerald-50 border-emerald-200 text-emerald-800",
+                          },
+                          {
+                            label: "Half Days",
+                            val: monthCal?.summary?.half_day ?? 0,
+                            cls: "bg-amber-50 border-amber-200 text-amber-800",
+                          },
+                          {
+                            label: "Absent",
+                            val: monthCal?.summary?.absent ?? 0,
+                            cls: "bg-rose-50 border-rose-200 text-rose-800",
+                          },
+                          {
+                            label: "Approved OT",
+                            val: `${monthCal?.summary?.overtime_approved_hours ?? 0}h`,
+                            cls: "bg-brand-50 border-brand-200 text-brand-800",
+                          },
+                          {
+                            label: "Pending OT",
+                            val: `${monthCal?.summary?.overtime_candidate_hours ?? 0}h`,
+                            cls: "bg-sky-50 border-sky-200 text-sky-800",
+                          },
+                          {
+                            label: "Week Off",
+                            val: monthCal?.summary?.week_off ?? 0,
+                            cls: "bg-slate-100 border-slate-200 text-slate-700",
+                          },
+                          {
+                            label: "Holidays",
+                            val: monthCal?.summary?.holidays ?? 0,
+                            cls: "bg-indigo-50 border-indigo-200 text-indigo-800",
+                          },
+                          {
+                            label: "On Leave",
+                            val: monthCal?.summary?.on_leave ?? 0,
+                            cls: "bg-purple-50 border-purple-200 text-purple-800",
+                          },
+                          {
+                            label: "WFH Days",
+                            val: monthCal?.summary?.wfh ?? 0,
+                            cls: "bg-teal-50 border-teal-200 text-teal-800",
+                          },
+                        ].map((b) => (
+                          <div key={b.label} className={`rounded-xl border p-2.5 ${b.cls}`}>
+                            <div className="text-[10px] font-bold uppercase">{b.label}</div>
+                            <div className="text-lg font-extrabold mt-0.5">{b.val}</div>
+                          </div>
+                        ))}
                       </div>
                     </div>
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Reason for Correction *</label>
-                      <textarea
-                        rows={2}
-                        required
-                        value={attReqForm.reason}
-                        onChange={(e) => setAttReqForm({ ...attReqForm, reason: e.target.value })}
-                        placeholder="Forgot check-out / field visit / biometric issue..."
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={savingAttReq}
-                      className="w-full py-2.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-bold"
+
+                    <form
+                      onSubmit={handleSubmitAttReq}
+                      className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-card space-y-3"
                     >
-                      {savingAttReq ? "Sending..." : "Submit Request to HR"}
-                    </button>
-                  </form>
+                      <h3 className="text-sm font-extrabold text-slate-900">
+                        Send Attendance Request to HR
+                      </h3>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">Date *</label>
+                          <input
+                            type="date"
+                            required
+                            value={attReqForm.date}
+                            onChange={(e) => setAttReqForm({ ...attReqForm, date: e.target.value })}
+                            className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">Requested Status *</label>
+                          <select
+                            value={attReqForm.requested_status}
+                            onChange={(e) =>
+                              setAttReqForm({ ...attReqForm, requested_status: e.target.value })
+                            }
+                            className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
+                          >
+                            <option value="present">Full Day (Present)</option>
+                            <option value="half_day">Half Day</option>
+                            <option value="wfh">Work From Home</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">Check-In Time</label>
+                          <input
+                            type="time"
+                            value={attReqForm.requested_check_in}
+                            onChange={(e) =>
+                              setAttReqForm({ ...attReqForm, requested_check_in: e.target.value })
+                            }
+                            className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">Check-Out Time</label>
+                          <input
+                            type="time"
+                            value={attReqForm.requested_check_out}
+                            onChange={(e) =>
+                              setAttReqForm({ ...attReqForm, requested_check_out: e.target.value })
+                            }
+                            className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Reason for Correction *</label>
+                        <textarea
+                          rows={2}
+                          required
+                          value={attReqForm.reason}
+                          onChange={(e) => setAttReqForm({ ...attReqForm, reason: e.target.value })}
+                          placeholder="Forgot check-out / field visit / biometric issue..."
+                          className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={savingAttReq}
+                        className="w-full py-2.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-bold"
+                      >
+                        {savingAttReq ? "Sending..." : "Submit Request to HR"}
+                      </button>
+                    </form>
+                  </div>
                 </div>
 
                 <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-card space-y-3">
@@ -1327,94 +1735,11 @@ export default function App() {
             )}
 
             {resolvedTab === "work_logs" && (
-              <div className="grid lg:grid-cols-12 gap-6 items-start">
-                <form
-                  onSubmit={handleAddWorkLog}
-                  className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 shadow-card space-y-4 text-xs"
-                >
-                  <h2 className="text-base font-extrabold text-slate-900">Log Daily Work / Task</h2>
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Task Title *</label>
-                    <input
-                      type="text"
-                      required
-                      value={workForm.title}
-                      onChange={(e) => setWorkForm({ ...workForm, title: e.target.value })}
-                      placeholder="Verified 12 vendor catalog SKUs"
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Details</label>
-                    <textarea
-                      rows={3}
-                      value={workForm.description}
-                      onChange={(e) => setWorkForm({ ...workForm, description: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300"
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Hours Spent</label>
-                      <input
-                        type="number"
-                        step="0.25"
-                        value={workForm.hours_spent}
-                        onChange={(e) => setWorkForm({ ...workForm, hours_spent: e.target.value })}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Status</label>
-                      <select
-                        value={workForm.status}
-                        onChange={(e) => setWorkForm({ ...workForm, status: e.target.value })}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
-                      >
-                        <option value="in_progress">In Progress</option>
-                        <option value="completed">Completed</option>
-                        <option value="blocked">Blocked</option>
-                      </select>
-                    </div>
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={savingWork}
-                    className="w-full py-2.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-bold"
-                  >
-                    {savingWork ? "Saving..." : "Submit Work Log"}
-                  </button>
-                </form>
-
-                <div className="lg:col-span-7 space-y-3">
-                  {(workspace?.work_logs || []).map((log) => (
-                    <div
-                      key={log.id}
-                      className="bg-white rounded-2xl border border-slate-200 p-4 shadow-card flex items-start justify-between gap-3 text-xs"
-                    >
-                      <div className="space-y-1">
-                        <div className="font-extrabold text-slate-900 text-sm">{log.title}</div>
-                        {log.description && <p className="text-slate-600">{log.description}</p>}
-                        <div className="text-[11px] text-slate-400">
-                          {log.date} • {log.hours_spent} hrs
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleWorkStatus(log)}
-                        className={`px-3 py-1.5 rounded-xl font-bold shrink-0 inline-flex items-center gap-1 ${
-                          log.status === "completed"
-                            ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                            : "bg-indigo-50 text-indigo-700 border border-indigo-200"
-                        }`}
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        {log.status === "completed" ? "Completed" : "Mark Done"}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
+              <WorkLogsPage
+                token={token}
+                profile={profile}
+                onWorkspaceSync={() => loadWorkspace(token)}
+              />
             )}
 
             {resolvedTab === "leaves" && (
@@ -1690,9 +2015,19 @@ export default function App() {
                     </div>
                   </div>
 
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 font-semibold text-[11px]">
+                    HR Governance Rule: Any changes to your phone, addresses, emergency contact, blood group, or official ID photo require verification and approval from your Assigned HR ({profile?.assigned_hr_name || "HR Desk"}).
+                  </div>
+
+                  {profileNotice && (
+                    <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold">
+                      {profileNotice}
+                    </div>
+                  )}
+
                   <div className="grid sm:grid-cols-2 gap-3.5">
                     <div>
-                      <label className="block font-semibold text-slate-600 mb-1">Work Email</label>
+                      <label className="block font-semibold text-slate-600 mb-1">Work Email (Locked)</label>
                       <input
                         type="text"
                         disabled
@@ -1701,12 +2036,15 @@ export default function App() {
                       />
                     </div>
                     <div>
-                      <label className="block font-semibold text-slate-600 mb-1">Alternate Phone</label>
+                      <label className="block font-semibold text-slate-700 mb-1">Alternate Phone</label>
                       <input
                         type="text"
-                        disabled
-                        value={profile?.alternate_phone || "—"}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
+                        value={profileForm.alternate_phone}
+                        onChange={(e) =>
+                          setProfileForm({ ...profileForm, alternate_phone: e.target.value })
+                        }
+                        placeholder="Alternate contact number"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300"
                       />
                     </div>
                     <div>
@@ -1751,12 +2089,26 @@ export default function App() {
                       />
                     </div>
                     <div className="sm:col-span-2">
-                      <label className="block font-semibold text-slate-600 mb-1">Permanent Address</label>
+                      <label className="block font-semibold text-slate-700 mb-1">Permanent Address</label>
                       <textarea
                         rows={2}
-                        disabled
-                        value={profile?.permanent_address || profile?.address || "—"}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
+                        value={profileForm.permanent_address}
+                        onChange={(e) =>
+                          setProfileForm({ ...profileForm, permanent_address: e.target.value })
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Reason for Update (Sent to HR)
+                      </label>
+                      <input
+                        type="text"
+                        value={profileForm.reason}
+                        onChange={(e) => setProfileForm({ ...profileForm, reason: e.target.value })}
+                        placeholder="e.g. Updated residential address / new official headshot"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300"
                       />
                     </div>
                   </div>
@@ -1765,12 +2117,58 @@ export default function App() {
                     disabled={savingProfile}
                     className="px-5 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-bold"
                   >
-                    {savingProfile ? "Saving..." : "Save Profile & Photo"}
+                    {savingProfile ? "Submitting Request..." : "Submit Changes for HR Approval"}
                   </button>
                 </form>
 
-                {/* Qualification & Verified Docs Panel */}
-                <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-6 shadow-card space-y-4 text-xs">
+                {/* Pending Profile Requests + Qualification & Verified Docs Panel */}
+                <div className="lg:col-span-5 space-y-5 text-xs">
+                  {(workspace?.pending_profile_requests || []).length > 0 && (
+                    <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-card space-y-3">
+                      <div className="font-extrabold text-sm text-slate-900">
+                        Profile &amp; Photo Change Requests
+                      </div>
+                      <div className="space-y-2.5">
+                        {workspace.pending_profile_requests.map((pr) => (
+                          <div
+                            key={pr.id}
+                            className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-slate-800">
+                                {pr.reason || "Profile / Photo Change"}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                  pr.status === "approved"
+                                    ? "bg-emerald-50 text-emerald-700"
+                                    : pr.status === "rejected"
+                                    ? "bg-rose-50 text-rose-700"
+                                    : "bg-amber-50 text-amber-800"
+                                }`}
+                              >
+                                {pr.status}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              Fields:{" "}
+                              {Object.keys(pr.requested_data || {})
+                                .map((k) => k.replace(/_/g, " "))
+                                .join(", ") || "Photo Update"}
+                              {pr.requested_avatar_url ? " + Photo" : ""}
+                            </div>
+                            {pr.review_note && (
+                              <div className="text-[11px] text-indigo-700 font-semibold">
+                                HR Note: {pr.review_note}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-card space-y-4">
                   <div className="flex items-center gap-2 font-extrabold text-sm text-slate-900">
                     <GraduationCap className="w-4 h-4 text-brand-600" />
                     Education & Verification Records
@@ -1810,11 +2208,35 @@ export default function App() {
                       View Uploaded Marksheet / Certificate <ExternalLink className="w-3.5 h-3.5" />
                     </a>
                   )}
+                  </div>
                 </div>
               </div>
             )}
 
-            {resolvedTab === "manager_team" && <ManagerPanelPage token={token} />}
+            {resolvedTab === "tickets" && (
+              <TicketsPage
+                token={token}
+                profile={profile}
+                onTicketUpdated={() => loadWorkspace(token)}
+              />
+            )}
+
+            {resolvedTab === "inbox" && (
+              <InboxPage
+                token={token}
+                notifications={workspace?.notifications || []}
+                mails={workspace?.mails || []}
+                unreadCount={unreadBadge}
+                onNotificationsChange={() => loadWorkspace(token)}
+              />
+            )}
+
+            {resolvedTab === "manager_team" && (
+              <ManagerPanelPage
+                token={token}
+                onOpenWorkHub={() => navigateToTab("work_logs")}
+              />
+            )}
 
             {hrSectionMap[resolvedTab] && (
               <HRPanelPage

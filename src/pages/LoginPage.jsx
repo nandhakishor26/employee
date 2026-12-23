@@ -302,7 +302,7 @@ export default function LoginPage({ onSuccess }) {
                 GramBasket <span className="text-brand-600">Employee Hub</span>
               </h1>
               <p className="text-xs text-slate-500">
-                Single Portal • Employee, Manager, HR &amp; Admin
+                Single Portal • Role, Position &amp; Department Based Access
               </p>
             </div>
           </div>
@@ -312,7 +312,7 @@ export default function LoginPage({ onSuccess }) {
               <>
                 <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-[11px] font-semibold text-indigo-950 flex items-center gap-2">
                   <ShieldCheck className="w-4 h-4 text-brand-600 shrink-0" />
-                  Unified role-based login — automatically opens your Employee, Manager, HR, or Admin dashboard.
+                  Sign in with your registered email &amp; password + MFA to open your role-based dashboard.
                 </div>
 
                 {infoMsg && (
@@ -330,7 +330,7 @@ export default function LoginPage({ onSuccess }) {
                 <form onSubmit={handleLogin} className="space-y-4">
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                      Work Email or Employee ID
+                      Registered Work Email or Employee ID
                     </label>
                     <div className="relative">
                       <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />

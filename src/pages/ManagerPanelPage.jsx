@@ -3,20 +3,26 @@ import {
   Check,
   Clock,
   ClipboardList,
+  LifeBuoy,
   Loader2,
   MessageSquare,
   Users,
   X,
 } from "lucide-react";
-import { managerFetchWorkspace, managerReviewLeave } from "../services/api";
+import { decideTicket, managerFetchWorkspace, managerReviewLeave } from "../services/api";
 
-export default function ManagerPanelPage({ token }) {
+export default function ManagerPanelPage({ token, onOpenWorkHub }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [reviewModal, setReviewModal] = useState(null);
   const [decision, setDecision] = useState("approved");
   const [comment, setComment] = useState("");
   const [submitting, setSubmitting] = useState(false);
+
+  const [ticketModal, setTicketModal] = useState(null);
+  const [ticketDecision, setTicketDecision] = useState("approved");
+  const [ticketNote, setTicketNote] = useState("");
+  const [savingTicket, setSavingTicket] = useState(false);
 
   const load = async () => {
     setLoading(true);
@@ -65,9 +71,32 @@ export default function ManagerPanelPage({ token }) {
 
   const team = data?.team || [];
   const leaveReviews = data?.leave_reviews || [];
+  const tickets = data?.tickets || [];
   const attToday = data?.team_attendance_today || [];
   const workLogs = data?.team_work_logs || [];
   const pendingForManager = leaveReviews.filter((l) => l.workflow_stage === "manager_review");
+
+  const handleSubmitTicketReview = async (e) => {
+    e.preventDefault();
+    if (!ticketModal) return;
+    setSavingTicket(true);
+    try {
+      const updated = await decideTicket(token, ticketModal.id, {
+        status: ticketDecision,
+        note: ticketNote,
+      });
+      setData((prev) => ({
+        ...prev,
+        tickets: (prev?.tickets || []).map((t) => (t.id === updated.id ? updated : t)),
+      }));
+      setTicketModal(null);
+      setTicketNote("");
+    } catch (err) {
+      alert(err.message || "Could not update ticket recommendation.");
+    } finally {
+      setSavingTicket(false);
+    }
+  };
 
   return (
     <div className="space-y-6 text-xs">
@@ -87,8 +116,92 @@ export default function ManagerPanelPage({ token }) {
           <div className="text-2xl font-extrabold text-emerald-600 mt-1">{attToday.length}</div>
         </div>
         <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-card">
-          <div className="text-slate-500 font-semibold">Recent Work Updates</div>
-          <div className="text-2xl font-extrabold text-brand-600 mt-1">{workLogs.length}</div>
+          <div className="text-slate-500 font-semibold">Transferred Tickets</div>
+          <div className="text-2xl font-extrabold text-brand-600 mt-1">{tickets.length}</div>
+        </div>
+      </div>
+
+      {/* Transferred / Team Tickets */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-card overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+              <LifeBuoy className="w-4 h-4 text-brand-600" />
+              Team &amp; HR-Transferred Support Tickets ({tickets.length})
+            </h2>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Review tickets transferred by HR to you (TL / Deputy Manager / Manager / HOD) and send back your recommendation.
+            </p>
+          </div>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase text-[11px]">
+                <th className="py-3 px-4">Ticket &amp; Employee</th>
+                <th className="py-3 px-4">Subject &amp; Category</th>
+                <th className="py-3 px-4">Status</th>
+                <th className="py-3 px-4 text-right">Lead Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {tickets.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="py-6 text-center text-slate-400">
+                    No team tickets assigned right now.
+                  </td>
+                </tr>
+              ) : (
+                tickets.map((t) => (
+                  <tr key={t.id}>
+                    <td className="py-3 px-4">
+                      <div className="font-mono font-extrabold text-brand-700">{t.ticket_number}</div>
+                      <div className="font-bold text-slate-900">{t.employee_name}</div>
+                      <div className="text-[11px] text-slate-400">{t.employee_code}</div>
+                    </td>
+                    <td className="py-3 px-4 max-w-xs">
+                      <div className="font-bold text-slate-900">{t.subject}</div>
+                      <div className="text-[11px] text-slate-500">{t.category_label}</div>
+                      <div className="text-[11px] text-slate-600 line-clamp-2 mt-0.5">{t.description}</div>
+                    </td>
+                    <td className="py-3 px-4">
+                      <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-bold uppercase text-[10px]">
+                        {t.status}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-right space-x-1 whitespace-nowrap">
+                      {(t.status === "transferred" || t.status === "open" || t.status === "in_review") && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTicketModal(t);
+                              setTicketDecision("approved");
+                              setTicketNote("Verified & recommended approval by reporting lead.");
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-bold text-[11px]"
+                          >
+                            Recommend OK
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTicketModal(t);
+                              setTicketDecision("rejected");
+                              setTicketNote("");
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-bold text-[11px]"
+                          >
+                            Decline
+                          </button>
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
 
@@ -250,24 +363,109 @@ export default function ManagerPanelPage({ token }) {
 
       {/* Team Work Logs */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-card space-y-3">
-        <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
-          <ClipboardList className="w-4 h-4 text-brand-600" /> Team Daily Work Logs
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+            <ClipboardList className="w-4 h-4 text-brand-600" /> Team Work Reports &amp; Verification
+          </h3>
+          {onOpenWorkHub && (
+            <button
+              type="button"
+              onClick={onOpenWorkHub}
+              className="px-3 py-1.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-bold text-[11px]"
+            >
+              Assign Work &amp; Verify Reports →
+            </button>
+          )}
+        </div>
         <div className="grid sm:grid-cols-2 gap-3">
           {workLogs.slice(0, 8).map((w) => (
-            <div key={w.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-              <div className="flex items-center justify-between">
+            <div key={w.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+              <div className="flex items-center justify-between gap-2">
                 <span className="font-bold text-slate-900">{w.employee_name}</span>
-                <span className="text-[10px] font-bold uppercase text-indigo-700">{w.status}</span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                    w.verification_status === "verified"
+                      ? "bg-emerald-50 text-emerald-700"
+                      : w.verification_status === "needs_revision" || w.verification_status === "rejected"
+                      ? "bg-rose-50 text-rose-700"
+                      : "bg-amber-50 text-amber-800"
+                  }`}
+                >
+                  {w.verification_status_label || w.verification_status || w.status}
+                </span>
               </div>
-              <div className="font-semibold text-slate-800 mt-0.5">{w.title}</div>
-              <div className="text-[11px] text-slate-500 mt-0.5">
-                {w.date} • {w.hours_spent} hrs
+              <div className="font-semibold text-slate-800">{w.title}</div>
+              <div className="text-[11px] text-slate-500 flex flex-wrap gap-2">
+                {w.report_code && <span className="font-mono text-brand-700">{w.report_code}</span>}
+                {w.assignment_task_code && <span className="font-mono">{w.assignment_task_code}</span>}
+                <span>
+                  {w.date} • {w.hours_spent} hrs
+                </span>
+                {w.attachments?.length > 0 && <span>• {w.attachments.length} attachment(s)</span>}
               </div>
             </div>
           ))}
+          {workLogs.length === 0 && (
+            <p className="text-slate-400">No team work reports submitted yet.</p>
+          )}
         </div>
       </div>
+
+      {ticketModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm overflow-y-auto p-4 flex items-start sm:items-center justify-center">
+          <form
+            onSubmit={handleSubmitTicketReview}
+            className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-4 my-auto"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold text-slate-900">
+                Lead Ticket Review ({ticketModal.ticket_number})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setTicketModal(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+              <div className="font-bold text-slate-900">{ticketModal.subject}</div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                {ticketModal.employee_name} • {ticketModal.category_label}
+              </div>
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Review Note for HR *</label>
+              <textarea
+                rows={3}
+                required
+                value={ticketNote}
+                onChange={(e) => setTicketNote(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setTicketModal(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 font-bold text-slate-600"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingTicket}
+                className={`px-4 py-2 rounded-xl text-white font-bold ${
+                  ticketDecision === "approved" ? "bg-emerald-600" : "bg-rose-600"
+                }`}
+              >
+                {savingTicket ? "Submitting..." : `Submit (${ticketDecision.toUpperCase()})`}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Manager Comment Modal */}
       {reviewModal && (
